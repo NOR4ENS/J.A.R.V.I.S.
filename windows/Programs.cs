@@ -25,32 +25,25 @@ class Programs {
     }
 
     public readonly List<Entry> Items = new List<Entry>();
+    public readonly BrowserSettings Browser;
+    public bool Enabled(string id) {
+        return Items.Exists(x => x.Id == id);
+    }
     readonly string file;
     static string Local(string path) {
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                            path);
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), path);
     }
 
     public Programs(string directory) {
         file = Path.Combine(directory, "programs.txt");
         string x86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        Browser = new BrowserSettings(directory);
         if (!String.IsNullOrEmpty(x86))
             Add("steam", "Steam", Path.Combine(x86, @"Steam\steam.exe"), false);
         Add("files", "Проводник",
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
             false);
-        foreach (string root in new[] { pf, x86 })
-            if (!String.IsNullOrEmpty(root)) {
-                if (Add("browser", "Firefox", Path.Combine(root, @"Mozilla Firefox\firefox.exe"), false))
-                    break;
-                if (Add("browser", "Chrome", Path.Combine(root, @"Google\Chrome\Application\chrome.exe"),
-                        false))
-                    break;
-                if (Add("browser", "Edge", Path.Combine(root, @"Microsoft\Edge\Application\msedge.exe"),
-                        false))
-                    break;
-            }
+        Items.Add(new Entry("browser", "Браузер", "Профиль в разделе «Браузер и YouTube»", false));
         Add("telegram", "Telegram",
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                          @"Telegram Desktop\Telegram.exe"),
@@ -103,12 +96,15 @@ class Programs {
 
     public string Catalog() {
         var names = new List<string>();
-        foreach (var item in Items) names.Add(item.Id + "|" + item.Name);
+        foreach (var item in Items)
+            names.Add(item.Id + "|" + item.Name);
         return string.Join(";", names.ToArray());
     }
 
     public bool Launch(string id) {
         var item = Items.Find(x => x.Id == id);
+        if (item != null && id == "browser")
+            return Browser.Launch(null);
         if (item == null || !File.Exists(item.FileName))
             return false;
         try {
@@ -121,15 +117,14 @@ class Programs {
     }
 
     public void Manage(Form owner) {
-        using (var d = new Form {
-            Text = "Программы для голосового запуска", ClientSize = new Size(720, 400),
-            StartPosition = FormStartPosition.CenterParent, Font = new Font("Segoe UI", 10),
-            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false
-        }) {
-            var info = new Label {
-                Text =
-                    "Выберите программы, которые можно запускать с телефона. После изменений обновите список в Jarvis на телефоне."
-            };
+        using (var d =
+                   new Form { Text = "Программы для голосового запуска", ClientSize = new Size(720, 400),
+                              StartPosition = FormStartPosition.CenterParent, Font = new Font("Segoe UI", 10),
+                              FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false,
+                              MinimizeBox = false }) {
+            var info =
+                new Label { Text = "На телефоне откройте «Программы на ПК» → «Обновить список с ПК». " +
+                                   "Выберите программу и задайте фразу, например «открой игру»." };
             info.SetBounds(15, 14, 690, 48);
             d.Controls.Add(info);
             var list = new ListBox { HorizontalScrollbar = true };
@@ -137,7 +132,8 @@ class Programs {
             d.Controls.Add(list);
             Action refresh = () => {
                 list.Items.Clear();
-                foreach (var item in Items) list.Items.Add(item);
+                foreach (var item in Items)
+                    list.Items.Add(item);
             };
             refresh();
             var add = new Button { Text = "Добавить EXE" };
@@ -182,8 +178,7 @@ class Programs {
                 var custom = Items.FindAll(x => x.Custom);
                 if (custom.Count > 9) {
                     MessageBox.Show(
-                        d,
-                        "Оставьте не более 9 собственных программ, чтобы хватило места для стандартных.");
+                        d, "Оставьте не более 9 собственных программ, чтобы хватило места для стандартных.");
                     return;
                 }
                 File.WriteAllText(file, "");
@@ -208,7 +203,8 @@ class PairCode {
                 foreach (var ua in net.GetIPProperties().UnicastAddresses)
                     if (ip.Equals(ua.Address)) {
                         byte[] b = ip.GetAddressBytes(), mask = ua.IPv4Mask.GetAddressBytes();
-                        for (int i = 0; i < 4; i++) b[i] = (byte)(b[i] | ~mask[i]);
+                        for (int i = 0; i < 4; i++)
+                            b[i] = (byte)(b[i] | ~mask[i]);
                         var mac = net.GetPhysicalAddress().GetAddressBytes();
                         if (mac.Length != 6)
                             continue;
@@ -219,46 +215,34 @@ class PairCode {
     }
 
     public static Bitmap Encode(string text) {
-        using (var gen = new QRCodeGenerator())
-        using (var data = gen.CreateQrCode(text, QRCodeGenerator.ECCLevel.M))
-        using (var qr = new QRCode(data)) {
+        using (var gen = new QRCodeGenerator()) using (
+            var data = gen.CreateQrCode(text, QRCodeGenerator.ECCLevel.M)) using (var qr = new QRCode(data)) {
             return qr.GetGraphic(7);
         }
     }
 
-    public static Bitmap Cover() {
-        // Generate a dummy image so the preview cannot reveal pairing data.
-        using (var img = Encode("JARVIS PREVIEW ONLY " + Guid.NewGuid().ToString("N")))
-        using (var tiny = new Bitmap(img, 21, 21)) {
-            return new Bitmap(tiny, 126, 126);
-        }
-    }
-
-    public static void Show(Form parent, string data) {
-        using (var popup = new Form {
-            Text = "Подключение телефона", ClientSize = new Size(398, 442),
-            StartPosition = FormStartPosition.CenterParent, BackColor = Color.White,
-            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false
-        })
-        using (var code = Encode(data))
-        using (var timer = new System.Windows.Forms.Timer { Interval = 1000 }) {
-            var pic = new PictureBox { Image = code, SizeMode = PictureBoxSizeMode.CenterImage };
-            pic.SetBounds(4, 0, 390, 378);
-            popup.Controls.Add(pic);
-            var hide = new Button { Text = "Скрыть код   ·   45 с", Font = new Font("Segoe UI", 11) };
-            hide.SetBounds(28, 382, 342, 42);
-            popup.Controls.Add(hide);
-            int left = 45;
-            timer.Tick += (s, e) => {
-                if (--left <= 0)
-                    popup.Close();
-                else
-                    hide.Text = "Скрыть код   ·   " + left + " с";
-            };
-            hide.Click += (s, e) => popup.Close();
-            popup.Deactivate += (s, e) => popup.Close();
-            timer.Start();
-            popup.ShowDialog(parent);
+    // Average blocks of the real QR before smoothing, so the preview has no crisp modules.
+    public static Bitmap Cover(string data) {
+        using (var img = Encode(data)) using (var tiny = new Bitmap(23, 23)) {
+            for (int y = 0; y < 23; y++)
+                for (int x = 0; x < 23; x++) {
+                    int sum = 0, n = 0;
+                    for (int v = y * img.Height / 23; v < (y + 1) * img.Height / 23; v++)
+                        for (int u = x * img.Width / 23; u < (x + 1) * img.Width / 23; u++) {
+                            sum += img.GetPixel(u, v).R;
+                            n++;
+                        }
+                    int c = sum / n;
+                    tiny.SetPixel(x, y, Color.FromArgb(c, c, c));
+                }
+            var result = new Bitmap(238, 238);
+            using (var g = Graphics.FromImage(result)) {
+                g.Clear(Color.White);
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                g.DrawImage(tiny, 0, 0, 238, 238);
+            }
+            return result;
         }
     }
 }

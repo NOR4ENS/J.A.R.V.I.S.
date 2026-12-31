@@ -1,5 +1,8 @@
 package local.jarvis.app;
 import android.app.*;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import java.util.concurrent.*;
 import android.content.*;
 import android.content.res.AssetFileDescriptor;
 import android.media.*;
@@ -87,6 +90,11 @@ public class Ear extends Service {
 
     public void onDestroy() {
         done = true;
+        if (worker != null)
+            worker.interrupt();
+        TextToSpeech voice = generatedVoice;
+        if (voice != null)
+            voice.stop();
         super.onDestroy();
     }
 
@@ -132,8 +140,7 @@ public class Ear extends Service {
             mp.prepare();
             mp.start();
             int length = mp.getDuration();
-            long until =
-                SystemClock.elapsedRealtime() + (length > 0 ? Math.min(30000, length + 550) : 30000);
+            long until = SystemClock.elapsedRealtime() + (length > 0 ? Math.min(30000, length + 550) : 30000);
             while ((!(c instanceof Ear) || !((Ear) c).done) && SystemClock.elapsedRealtime() < until) {
                 if (played.await(40, java.util.concurrent.TimeUnit.MILLISECONDS))
                     break;
@@ -148,6 +155,191 @@ public class Ear extends Service {
             sound(this, name, p.getBoolean("soft", false) ? .17f : 1f);
     }
 
+    volatile TextToSpeech generatedVoice;
+    volatile boolean generatedReady;
+    volatile CountDownLatch spoken;
+    void initVoice() {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (done || generatedVoice != null)
+                return;
+            generatedVoice = new TextToSpeech(this, code -> new Handler(Looper.getMainLooper()).post(() -> {
+                TextToSpeech engine = generatedVoice;
+                if (done || engine == null || code != TextToSpeech.SUCCESS)
+                    return;
+                Set<android.speech.tts.Voice> voices = engine.getVoices();
+                if (voices == null)
+                    return;
+                android.speech.tts.Voice selected = null;
+                for (android.speech.tts.Voice candidate : voices)
+                    if (!candidate.isNetworkConnectionRequired()
+                        && "ru".equals(candidate.getLocale().getLanguage())
+                        && (selected == null || candidate.getQuality() > selected.getQuality()))
+                        selected = candidate;
+                if (selected == null || engine.setVoice(selected) != TextToSpeech.SUCCESS)
+                    return;
+                engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    public void onStart(String id) {}
+                    public void onDone(String id) {
+                        CountDownLatch waiter = spoken;
+                        if (waiter != null)
+                            waiter.countDown();
+                    }
+                    public void onError(String id) {
+                        onDone(id);
+                    }
+                });
+                generatedReady = true;
+            }));
+        });
+    }
+    void sayGenerated(String text) throws Exception {
+        if (done || !p.getBoolean(CloudPrefs.SPEAK, false) || text.isEmpty())
+            return;
+        if (generatedVoice == null)
+            initVoice();
+        for (int n = 0; n < 15 && !generatedReady && !done; n++) Thread.sleep(50);
+        TextToSpeech engine = generatedVoice;
+        if (!generatedReady || engine == null || done)
+            return;
+        CountDownLatch waiter = new CountDownLatch(1);
+        spoken = waiter;
+        Bundle options = new Bundle();
+        options.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, p.getBoolean("soft", false) ? .17f : 1f);
+        try {
+            if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, options, UUID.randomUUID().toString())
+                == TextToSpeech.SUCCESS)
+                waiter.await(Math.min(45000, Math.max(6000, text.length() * 115L)), TimeUnit.MILLISECONDS);
+        } finally {
+            spoken = null;
+            if (done || waiter.getCount() > 0)
+                engine.stop();
+        }
+    }
+    void remember(ArrayDeque<String> recent, String text) {
+        if (text.isEmpty())
+            return;
+        if (recent.size() >= 8)
+            recent.removeFirst();
+        recent.addLast(text);
+    }
+    boolean perform(PcAction action, boolean acknowledge) throws Exception {
+        String key = CloudPrefs.device(p);
+        if (key.length() != 64) {
+            last = "Сначала подключите Jarvis PC";
+            say("pair");
+            return false;
+        }
+        String reply;
+        try {
+            reply = Link.request(p.getString("ip", ""), key, action.wire());
+        } catch (Exception e) {
+            last = "Нет ответа от Jarvis PC 0.4";
+            say("offline");
+            return false;
+        }
+        switch (reply) {
+            case "OK":
+                last = "Готово на ПК";
+                if (acknowledge)
+                    say("ok");
+                return true;
+            case "RESULTS":
+                last = "Открыл результаты YouTube. Для выбора видео подключите расширение.";
+                if (!p.getBoolean(CloudPrefs.SPEAK, false))
+                    say("ok");
+                else
+                    sayGenerated(last);
+                return false;
+            case "MISSING":
+                last = "Диск или папка не найдены";
+                say("missing");
+                return false;
+            case "BROWSEREXT":
+                last = "Подключите расширение J.A.R.V.I.S. к браузеру";
+                break;
+            case "VIDEO":
+                last = "Не нашёл открытое видео на YouTube";
+                break;
+            case "PLAYBLOCKED":
+                last = "Открыл видео. Если оно на паузе, нажмите воспроизведение.";
+                break;
+            case "FULLBLOCKED":
+                last = "Браузер не разрешил полноэкранный режим";
+                break;
+            default:
+                last = "Действие сейчас недоступно на ПК";
+                break;
+        }
+        if (p.getBoolean(CloudPrefs.SPEAK, false) && generatedReady)
+            sayGenerated(last);
+        else
+            say("missing");
+        return false;
+    }
+    boolean askBrain(String heard, ArrayDeque<String> recent) throws Exception {
+        if (!p.getBoolean(CloudPrefs.ENABLED, false))
+            return false;
+        String level = p.getString(CloudPrefs.EFFORT, "auto");
+        String effort = Brain.effort(level, heard);
+        status = "Думаю · " + effort;
+        String result;
+        try {
+            String key;
+            try {
+                key = new CloudPrefs(this).load();
+            } catch (Exception e) {
+                throw new Brain.Failure("Введите API-ключ заново в настройках интеллекта.");
+            }
+            Brain.Result answer = Brain.request(
+                key, level, heard, new ArrayList<>(recent), PcAction.wantsAction(heard, !recent.isEmpty()));
+            if (done || changed)
+                return true;
+            remember(recent, "Пользователь: " + heard);
+            String delay = String.format(Locale.ROOT, "%.1f с · %s", answer.elapsedMs / 1000.0, effort);
+            if (!answer.actions.isEmpty()) {
+                status = "Выполняю на ПК…";
+                for (PcAction action : answer.actions) {
+                    if (done || changed)
+                        return true;
+                    if (!perform(action, false)) {
+                        remember(recent, "Джарвис: " + last);
+                        return true;
+                    }
+                }
+            }
+            String feedback = answer.say.isEmpty() ? "Готово, сэр." : answer.say;
+            remember(recent, "Джарвис: " + feedback);
+            last = feedback + "\n" + delay;
+            if (answer.say.isEmpty())
+                say("ok");
+            else if (p.getBoolean(CloudPrefs.SPEAK, false)) {
+                if (generatedReady)
+                    sayGenerated(answer.say);
+                else {
+                    last += "\nДля озвучки нужен русский голос Android без подключения к сети.";
+                    if (!answer.actions.isEmpty())
+                        say("ok");
+                }
+            } else if (!answer.actions.isEmpty())
+                say("ok");
+            return true;
+        } catch (Brain.Failure e) {
+            result = e.getMessage();
+        } catch (InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            result = "Не удалось обработать запрос Keyruo.";
+        }
+        if (!done && !changed) {
+            last = result;
+            if (generatedReady && p.getBoolean(CloudPrefs.SPEAK, false))
+                sayGenerated(result);
+            else
+                say("no");
+        }
+        return true;
+    }
+
     void execute(int action, String phrase) throws Exception {
         String custom = p.getString("sound/" + phrase, "");
         if (p.getBoolean("quiet/" + phrase, false) && action != 1)
@@ -157,8 +349,8 @@ public class Ear extends Service {
         if (done)
             return;
         if (action == 9) {
-            String key = p.getString("key", "");
-            if (key.length() != 20) {
+            String key = CloudPrefs.device(p);
+            if (key.length() != 64) {
                 say("pair");
                 return;
             }
@@ -188,7 +380,7 @@ public class Ear extends Service {
             if (custom.isEmpty())
                 say("specs");
         } else if (action == 3 || action == 8) {
-            if (p.getString("key", "").length() != 20) {
+            if (CloudPrefs.device(p).length() != 64) {
                 say("pair");
                 return;
             }
@@ -203,7 +395,7 @@ public class Ear extends Service {
             }
             boolean sent = false;
             try {
-                sent = Link.contact(p.getString("ip", ""), p.getString("key", ""), true);
+                sent = Link.contact(p.getString("ip", ""), CloudPrefs.device(p), true);
             } catch (Exception ignored) {
             }
             if (!sent) {
@@ -259,13 +451,26 @@ public class Ear extends Service {
 
     AudioRecord mic;
     Recognizer confirm;
+    static String text(String json) throws JSONException {
+        return new JSONObject(json).optString("text").trim();
+    }
+    String secondary(Recognizer rec, boolean finalResult) throws JSONException {
+        return rec == null ? "" : text(finalResult ? rec.getFinalResult() : rec.getResult());
+    }
     String hear(Recognizer rec, int mode) throws Exception {
+        return hear(rec, mode, null, 8000);
+    }
+    String heardAlternative = "";
+    String hear(Recognizer rec, int mode, Recognizer narrow, long timeout) throws Exception {
         if (done)
             return "";
         rec.reset();
+        if (narrow != null)
+            narrow.reset();
+        heardAlternative = "";
         status = mode == 0 ? "Жду «Джарвис»" : mode == 1 ? "Слушаю команду…" : "Скажите «подтверждаю»";
         long threshold = p.getInt("threshold", 65);
-        long until = SystemClock.elapsedRealtime() + 8000;
+        long until = SystemClock.elapsedRealtime() + timeout;
         short[] audio = new short[1280];
         short[][] prev = new short[4][1280];
         int pos = 0, count = 0, tail = 0;
@@ -282,8 +487,7 @@ public class Ear extends Service {
                     for (int k = 0; k < n; k++) sum += (long) audio[k] * audio[k];
                     if (sum > n * threshold * threshold) {
                         if (tail == 0) {
-                            for (int j = count; j > 0; j--)
-                                rec.acceptWaveForm(prev[(pos + 4 - j) % 4], 1280);
+                            for (int j = count; j > 0; j--) rec.acceptWaveForm(prev[(pos + 4 - j) % 4], 1280);
                             count = 0;
                         }
                         tail = 20;
@@ -298,6 +502,11 @@ public class Ear extends Service {
                         rec.reset();
                         continue;
                     }
+                }
+                if (narrow != null && narrow.acceptWaveForm(audio, n)) {
+                    String alt = secondary(narrow, false);
+                    if (!alt.isEmpty())
+                        heardAlternative = alt;
                 }
                 if (rec.acceptWaveForm(audio, n)) {
                     JSONObject result = new JSONObject(rec.getResult());
@@ -322,17 +531,21 @@ public class Ear extends Service {
                             return "отмена";
                         continue;
                     }
+                    if (narrow != null && heardAlternative.isEmpty())
+                        heardAlternative = secondary(narrow, true);
                     return value;
                 }
             }
-            if (mode == 1 && !done && !changed)
-                return new JSONObject(rec.getFinalResult()).optString("text").trim();
+            if (mode == 1 && !done && !changed) {
+                if (narrow != null && heardAlternative.isEmpty())
+                    heardAlternative = secondary(narrow, true);
+                return text(rec.getFinalResult());
+            }
             return "";
         } finally {
             mic.stop();
         }
     }
-
     void runAudio() {
         PowerManager.WakeLock wl =
             getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:audio");
@@ -340,10 +553,12 @@ public class Ear extends Service {
             wl.acquire();
             try (Model model = load(); Recognizer wake = new Recognizer(model, 16000,
                                            new JSONArray(Arrays.asList(Commands.WAKE)).toString());
-                Recognizer yes = new Recognizer(
-                    model, 16000, new JSONArray(Arrays.asList(Commands.CONFIRM)).toString())) {
+                Recognizer yes =
+                    new Recognizer(model, 16000, new JSONArray(Arrays.asList(Commands.CONFIRM)).toString())) {
                 wake.setWords(true);
                 yes.setWords(true);
+                if (p.getBoolean(CloudPrefs.SPEAK, false))
+                    initVoice();
                 confirm = yes;
                 int size = AudioRecord.getMinBufferSize(16000, 16, 2);
                 mic = new AudioRecord(
@@ -361,9 +576,10 @@ public class Ear extends Service {
                         }
                     }
                     JSONArray grammar = new JSONArray(Commands.grammar(map.keySet()));
-                    try (Recognizer command = new Recognizer(model, 16000, grammar.toString())) {
+                    try (Recognizer narrow = new Recognizer(model, 16000, grammar.toString());
+                        Recognizer command = new Recognizer(model, 16000)) {
                         while (!done && !changed) {
-                            if (hear(wake, 0).isEmpty() || done)
+                            if (hear(wake, 0).isEmpty() || done || changed)
                                 continue;
                             status = "Слушаю, сэр";
                             try {
@@ -371,37 +587,72 @@ public class Ear extends Service {
                             } catch (Exception err) {
                                 say("listen");
                             }
-                            for (int attempt = 0; attempt < 2 && !changed && !done; attempt++) {
-                                String heard = hear(command, 1);
+                            if (p.getBoolean(CloudPrefs.SPEAK, false) && generatedVoice == null)
+                                initVoice();
+                            ArrayDeque<String> recent = new ArrayDeque<>();
+                            int missed = 0;
+                            while (!changed && !done) {
+                                String heard = hear(command, 1, narrow, 10000), alt = heardAlternative;
                                 if (done || changed)
                                     break;
-                                last = heard.isEmpty() ? "Команда не прозвучала" : heard;
-                                if (heard.isEmpty() || Commands.cancel(heard)) {
-                                    if (!heard.isEmpty())
-                                        last = "Команда отменена";
+                                if (heard.isEmpty() && (alt.isEmpty() || alt.equals("[unk]")))
+                                    break;
+                                Router route = Router.resolve(heard, alt, map);
+                                if (route.type == Router.Type.END) {
+                                    last = "Диалог завершён";
+                                    say("cancel");
                                     break;
                                 }
-                                String phrase = Commands.match(heard, map.keySet());
-                                Integer action = phrase == null ? null : map.get(phrase);
-                                if (action != null) {
-                                    status = "Обработка команды…";
-                                    execute(action, phrase);
-                                    break;
+                                if (route.type == Router.Type.LOCAL) {
+                                    status = "Выполняю команду…";
+                                    last = heard;
+                                    int action = map.get(route.phrase);
+                                    execute(action, route.phrase);
+                                    if (action == 3 || action == 8 || !p.getBoolean("followUp", true))
+                                        break;
+                                    remember(recent, "Пользователь: " + route.phrase);
+                                    remember(recent, "Джарвис: " + last);
+                                    missed = 0;
+                                    continue;
                                 }
-                                if (attempt == 0) {
+                                if (route.type == Router.Type.PC) {
+                                    status = "Выполняю на ПК…";
+                                    perform(route.task, true);
+                                    if (!p.getBoolean("followUp", true))
+                                        break;
+                                    remember(recent, "Пользователь: " + route.phrase);
+                                    remember(recent, "Джарвис: " + last);
+                                    missed = 0;
+                                    continue;
+                                }
+                                if (route.type == Router.Type.FREE && askBrain(heard, recent)) {
+                                    if (!p.getBoolean("followUp", true))
+                                        break;
+                                    missed = 0;
+                                    continue;
+                                }
+                                if (++missed == 1) {
+                                    last = "Не разобрал: " + (heard.isEmpty() ? alt : heard);
                                     status = "Повторите, пожалуйста";
                                     say("no");
-                                } else
+                                } else {
                                     last = "Не разобрал команду. Скажите «Джарвис» ещё раз.";
+                                    break;
+                                }
                             }
-                            Thread.sleep(180);
                         }
                     }
                 }
             }
         } catch (Throwable e) {
-            last = "Ошибка • " + e.getClass().getSimpleName() + "  " + e.getMessage();
+            if (!done)
+                last = "Ошибка • " + e.getClass().getSimpleName()
+                    + ". Проверьте доступ к микрофону и свободное место.";
         } finally {
+            done = true;
+            TextToSpeech engine = generatedVoice;
+            if (engine != null)
+                engine.shutdown();
             if (mic != null)
                 mic.release();
             if (wl.isHeld())

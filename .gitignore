@@ -25,6 +25,9 @@ private.*
 
 # Local pairing state and machine configuration
 pair.bin
+devices.bin
+devices.bin.new
+browser.txt
 network.txt
 programs.txt
 .env

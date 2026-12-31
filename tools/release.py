@@ -32,7 +32,7 @@ def check_source(names):
             raise ValueError(f'Unexpected source entry: {name}')
         if name in audio or name == 'docs/windows.png':
             continue
-        if (path.suffix.lower() not in {'.md', '.py', '.json', '.java', '.cs', '.svg', '.xml', '.yml', '.yaml'}
+        if (path.suffix.lower() not in {'.md', '.py', '.json', '.java', '.cs', '.js', '.svg', '.xml', '.yml', '.yaml'}
                 and name not in {'.gitattributes', '.gitignore', 'voice/requirements.txt',
                                  'licenses/QRCoder-MIT.txt', 'licenses/Apache-2.0.txt', 'LICENSE'}):
             raise ValueError(f'Check new type before including in release: {name}')
@@ -97,6 +97,12 @@ def main():
         with ZipFile(tools) as bundle:
             if bundle.testzip():
                 raise ValueError('Voice archive is corrupt')
+        with ZipFile(folder / 'Browser.zip','w',ZIP_DEFLATED) as ext:
+            for family in ('Chromium','Firefox'):
+                for asset in ('manifest.json','player.js','background.js'):
+                    name = family.lower()+'.json' if asset=='manifest.json' else asset
+                    ext.write(ROOT / 'browser' / name, f'Browser/{family}/{asset}')
+            ext.write(ROOT / 'docs/INSTALL.md','Browser/INSTALL.md')
         preview(folder / 'Jarvis-voice.wav')
         if git('status', '--porcelain') or git('rev-parse', 'HEAD') != commit:
             raise ValueError('Repository changed while building')

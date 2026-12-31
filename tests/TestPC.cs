@@ -16,7 +16,7 @@ class TestPC {
         const string key = "1234567890ABCDEFFFFF";
         string data = "JRR1|10.23.45.67|10.23.45.255|02:00:00:00:00:01|" + key;
         using (Bitmap image = PairCode.Encode(data)) image.Save("qr-fixture.png", ImageFormat.Png);
-        using (Bitmap image = PairCode.Cover()) image.Save("qr-cover.png", ImageFormat.Png);
+        using (Bitmap image = PairCode.Cover(data)) image.Save("qr-cover.png", ImageFormat.Png);
         var list = new Programs(Directory.GetCurrentDirectory());
         if (!list.Items.Exists(x => x.Id == "files") || list.Launch("no-such-app"))
             throw new Exception("catalog");

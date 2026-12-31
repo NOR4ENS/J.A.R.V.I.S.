@@ -119,9 +119,13 @@ public class Main extends Activity {
     public void onResume() {
         super.onResume();
         tick.run();
+        visible = true;
+        checkPC.run();
     }
 
     public void onPause() {
+        visible = false;
+        h.removeCallbacks(checkPC);
         h.removeCallbacks(tick);
         super.onPause();
     }
@@ -139,7 +143,7 @@ public class Main extends Activity {
             v.setPadding(0, i.getSystemWindowInsetTop(), 0, i.getSystemWindowInsetBottom());
             return i;
         });
-        TextView brand = line(box, "J.A.R.V.I.S.", 18, MINT, 5);
+        TextView brand = line(box, "J.A.R.V.I.S.  /  0.4", 18, MINT, 5);
         brand.setTypeface(Typeface.MONOSPACE);
         brand.setGravity(Gravity.CENTER);
         orb = new Orb();
@@ -162,19 +166,33 @@ public class Main extends Activity {
             }
             new Thread(() -> {
                 try {
-                    Ear.sound(
-                        this, p.getString("intro", "listen"), p.getBoolean("soft", false) ? .17f : 1f);
+                    Ear.sound(this, p.getString("intro", "listen"), p.getBoolean("soft", false) ? .17f : 1f);
                 } catch (Exception e) {
                     runOnUiThread(() -> toast(e.toString()));
                 }
             }).start();
         });
         btn(box, "Голос и чувствительность", v -> voiceOptions());
-        title("Компьютер");
         line(box,
-            "Подключите телефон к домашнему Wi-Fi. Для включения достаточно сетевого кабеля на ПК и "
-            + "настроенного Wake-on-LAN.",
-            14, SUB, 5);
+            "Пока микрофон включён, телефон слушает в фоне и ищет «Джарвис» локально. Аудио не сохраняется и "
+            + "не отправляется. Остановить можно здесь или в уведомлении.",
+            14, SUB, 6);
+        btn(box, "Интеллект  •  Keyruo", v -> new Intelligence(this, p).show());
+        line(box,
+            "ИИ по желанию. Ключ хранится на телефоне. При включённом ИИ в облако уходит текст незнакомого "
+            + "запроса и контекст диалога.",
+            14, SUB, 6);
+        title("Компьютер");
+        computer = line(box, "", 15, MINT, 7);
+        showComputer();
+        computer.setOnClickListener(v -> {
+            if (linked())
+                checkPC.run();
+            else if (!p.getString("key", "").isEmpty())
+                sync(null);
+            else
+                scan();
+        });
         btn(box, "Отправить Wake-on-LAN", v -> testWake());
         btn(box, "Подключить по QR-коду", v -> scan());
         btn(box, "Настроить связь с ПК", v -> settings());
@@ -182,24 +200,24 @@ public class Main extends Activity {
         line(box, "В команде «Какой мой комп» можно выбрать свой аудиофайл с описанием ПК.", 14, SUB, 6);
         title("Голосовые команды");
         line(box,
-            "Говорите после «Слушаю, сэр». Подойдут «выруби комп», «включи этот компьютер», «как у тебя "
-            + "дела». После просьбы повторить сразу скажите команду ещё раз. Нажмите на фразу, чтобы "
-            + "изменить действие.",
+            "После «Слушаю, сэр» попробуйте «проводник», «диск си», «загрузки» или «найди на Ютубе факты о "
+            + "лифтах». Продолжайте в течение 10 секунд. «Отбой» завершает разговор. Нажмите на фразу для "
+            + "настройки.",
             14, SUB, 5);
         btn(box, "＋   Добавить фразу", v -> edit(""));
         commands = col();
         box.addView(commands);
         refresh();
         line(box,
-            "Звук с микрофона обрабатывается на телефоне и не сохраняется. После перезагрузки включите "
-            + "микрофон вручную. На MIUI разрешите работу без ограничений батареи.",
+            "После перезагрузки включите "
+                + "микрофон вручную. На MIUI разрешите работу без ограничений батареи.",
             14, SUB, 18);
     }
 
     void voiceOptions() {
         LinearLayout l = inner();
-        line(l, "Громкость зависит от звука мультимедиа. Тихий режим снижает только громкость Джарвиса.",
-            15, SUB, 8);
+        line(l, "Громкость зависит от звука мультимедиа. Тихий режим снижает только громкость Джарвиса.", 15,
+            SUB, 8);
         btn(l, "Заменить «Слушаю, сэр»",
             v
             -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -218,13 +236,21 @@ public class Main extends Activity {
                 toast("Откройте уведомления Jarvis в настройках телефона");
             }
         });
+        CheckBox dialogMode = new CheckBox(this);
+        dialogMode.setText("Продолжать диалог 10 секунд");
+        dialogMode.setChecked(p.getBoolean("followUp", true));
+        l.addView(dialogMode);
+        line(l,
+            "Если мешает речь из видео, отключите продолжение диалога. Тогда перед следующей командой нужно "
+            + "снова сказать «Джарвис».",
+            14, SUB, 3);
         CheckBox strict = new CheckBox(this);
         strict.setText("Строго распознавать «Джарвис»");
         strict.setChecked(p.getBoolean("strictWake", true));
         l.addView(strict);
         line(l,
             "Строгая проверка снижает число случайных ответов. Если не слышит издалека, сначала повысьте "
-            + "чувствительность.",
+                + "чувствительность.",
             14, SUB, 3);
         line(l, "Чувствительность микрофона", 16, INK, 14);
         Spinner sp = new Spinner(this);
@@ -237,6 +263,7 @@ public class Main extends Activity {
         btn(l, "Сохранить", v -> {
             p.edit()
                 .putBoolean("strictWake", strict.isChecked())
+                .putBoolean("followUp", dialogMode.isChecked())
                 .putInt("threshold", new int[] {22, 65, 180}[sp.getSelectedItemPosition()])
                 .apply();
             Ear.changed = true;
@@ -246,10 +273,9 @@ public class Main extends Activity {
 
     void startMic() {
         if (checkSelfPermission("android.permission.RECORD_AUDIO") != 0) {
-            requestPermissions(Build.VERSION.SDK_INT >= 33
-                    ? new String[] {"android.permission.RECORD_AUDIO",
-                          "android.permission.POST_NOTIFICATIONS"}
-                    : new String[] {"android.permission.RECORD_AUDIO"},
+            requestPermissions(Build.VERSION.SDK_INT >= 33 ? new String[] {"android.permission.RECORD_AUDIO",
+                                                                 "android.permission.POST_NOTIFICATIONS"}
+                                                           : new String[] {"android.permission.RECORD_AUDIO"},
                 1);
             return;
         }
@@ -345,54 +371,200 @@ public class Main extends Activity {
         startActivityForResult(new Intent(this, Scan.class), 13);
     }
 
+    TextView computer;
+    volatile int operation;
+    volatile boolean visible;
+    boolean connecting;
+    String address() {
+        return p.getString("ip", "");
+    }
+    boolean linked() {
+        return p.contains("deviceToken");
+    }
+    void showComputer() {
+        if (computer == null)
+            return;
+        String ip = address();
+        computer.setText(linked()
+                ? "ПК сохранён  ·  " + ip + "\nКод телефона  ·  " + p.getString("deviceId", "")
+                : p.getString("key", "").length() == 20
+                ? "ПК  ·  " + ip + "\nНажмите здесь, чтобы подтвердить телефон после обновления."
+                : "Подключите ПК и телефон к одной домашней сети.");
+    }
+    final Runnable checkPC = new Runnable() {
+        public void run() {
+            h.removeCallbacks(this);
+            if (!visible || connecting || !linked())
+                return;
+            final String ip = address();
+            int id = operation;
+            new Thread(() -> {
+                boolean ok = false;
+                try {
+                    ok = Link.contact(ip, CloudPrefs.device(p), false);
+                } catch (Exception ignored) {
+                }
+                final String feedback = ok ? "ПК на связи  ·  " : "ПК сохранён, нет ответа  ·  ";
+                runOnUiThread(() -> {
+                    if (!visible || id != operation || connecting || !linked())
+                        return;
+                    computer.setText(feedback + ip + "\nКод телефона  ·  " + p.getString("deviceId", ""));
+                    h.removeCallbacks(this);
+                    h.postDelayed(this, 30000);
+                });
+            }, "JarvisPing").start();
+        }
+    };
     void acceptCode(String data) {
         try {
             String[] parts = Link.pair(data);
             new AlertDialog.Builder(this)
                 .setTitle("Подключить Jarvis PC?")
-                .setMessage("Адрес ПК  •  " + parts[1]
-                    + "\nПосле проверки будут сохранены адреса, ключ и список программ.")
+                .setMessage("IP компьютера  ·  " + parts[1]
+                    + "\nСверьте код на экране ПК. После подтверждения связь сохранится."
+                    + (linked() ? "\nПри смене ПК прежняя привязка на телефоне будет заменена." : ""))
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Подключить", (d, i) -> sync(parts))
                 .show();
         } catch (Exception e) {
-            toast("Это не код Jarvis PC");
+            toast("Проверьте QR-код и версию приложения на ПК");
         }
     }
-
     void sync(String[] qr) {
-        String ip = qr == null ? p.getString("ip", "") : qr[1],
-               key = qr == null ? p.getString("key", "") : qr[4];
-        if (key.length() != 20) {
+        if (connecting)
+            return;
+        String ip = qr == null ? address() : qr[1], master = qr == null ? p.getString("key", "") : qr[4];
+        if (master.length() != 20 && !linked()) {
             toast("Сначала подключите Jarvis PC");
             return;
         }
-        toast("Проверяю связь с компьютером…");
+        int id = ++operation;
+        connecting = true;
+        h.removeCallbacks(checkPC);
+        LinearLayout body = inner();
+        TextView code = line(body, "Проверяю связь…", 20, MINT, 6);
+        TextView detail = line(body, "Оставьте это окно открытым.", 15, INK, 6);
+        AlertDialog wait = dialog("Подключение к ПК", body);
+        wait.setOnDismissListener(d -> {
+            if (operation == id) {
+                operation++;
+                connecting = false;
+                showComputer();
+                if (visible)
+                    checkPC.run();
+            }
+        });
         new Thread(() -> {
             try {
-                String data = Link.request(ip, key, "LIST");
+                String secret = "", deviceId = p.getString("deviceId", ""), data = null;
+                if (linked()) {
+                    try {
+                        secret = CloudPrefs.device(p);
+                        data = Link.request(ip, secret, "LIST");
+                    } catch (Exception e) {
+                        if (master.length() != 20)
+                            throw e;
+                    }
+                }
+                if (data == null) {
+                    secret = "";
+                    Link.Enrollment en = new Link.Enrollment(Build.MODEL);
+                    deviceId = en.code;
+                    runOnUiThread(() -> {
+                        if (id == operation) {
+                            code.setText("Код  ·  " + en.code);
+                            detail.setText("Сравните с кодом на ПК и нажмите там «Доверять этому телефону». "
+                                           + "На подтверждение есть 90 секунд.");
+                        }
+                    });
+                    long deadline = SystemClock.elapsedRealtime() + 92000;
+                    int failures = 0;
+                    while (id == operation && SystemClock.elapsedRealtime() < deadline) {
+                        String reply;
+                        try {
+                            reply = en.poll(ip, master);
+                            failures = 0;
+                        } catch (java.net.SocketTimeoutException e) {
+                            if (++failures >= 3)
+                                throw e;
+                            continue;
+                        }
+                        if (reply.length() == 64) {
+                            secret = reply;
+                            break;
+                        }
+                        if (reply.equals("DENIED"))
+                            throw new PairError("ПК отклонил запрос или время истекло.");
+                        if (reply.equals("FULL"))
+                            throw new PairError(
+                                "На ПК уже 16 телефонов. Удалите ненужный в списке доверенных.");
+                        if (reply.equals("BUSY"))
+                            throw new PairError("ПК ждёт подтверждения другого телефона.");
+                        if (!reply.equals("WAIT"))
+                            throw new PairError("Запрос истёк. Подключитесь заново.");
+                        Thread.sleep(850);
+                    }
+                    if (id != operation)
+                        return;
+                    if (secret.length() != 64)
+                        throw new PairError("Время истекло. Повторите подключение.");
+                    for (int i = 0; i < 3; i++) {
+                        try {
+                            data = Link.request(ip, secret, "LIST");
+                            break;
+                        } catch (java.net.SocketTimeoutException e) {
+                            if (i == 2)
+                                throw e;
+                        }
+                    }
+                }
+                if (data == null)
+                    throw new PairError("Не удалось обновить список программ.");
+                final String encoded = CloudPrefs.sealDevice(secret), apps = data, phoneId = deviceId;
                 runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed())
+                    if (id != operation || isDestroyed() || isFinishing())
                         return;
-                    SharedPreferences.Editor ed = p.edit();
+                    SharedPreferences.Editor ed = p.edit()
+                                                      .putString("ip", ip)
+                                                      .putString("deviceToken", encoded)
+                                                      .putString("deviceId", phoneId)
+                                                      .remove("key")
+                                                      .putString("catalog", apps);
                     if (qr != null)
-                        ed.putString("ip", ip)
-                            .putString("key", key)
-                            .putString("bc", qr[2])
-                            .putString("mac", qr[3]);
-                    else if (!key.equals(p.getString("key", "")) || !ip.equals(p.getString("ip", "")))
-                        return;
-                    ed.putString("catalog", data).apply();
+                        ed.putString("bc", qr[2]).putString("mac", qr[3]);
+                    boolean saved = ed.commit();
+                    wait.dismiss();
                     refresh();
-                    toast(qr != null ? "Компьютер подключён" : "Список обновлён");
+                    if (!saved) {
+                        toast("Не удалось записать настройки телефона");
+                        return;
+                    }
+                    toast(qr != null ? "Компьютер сохранён" : "Связь подтверждена. Список обновлён");
                     programs();
                 });
             } catch (Exception e) {
-                runOnUiThread(()
-                                  -> toast("Проверьте Jarvis PC, домашний Wi-Fi и время на устройствах. Не "
-                                           + "удалось обновить список программ."));
+                String error = e instanceof PairError
+                    ? e.getMessage()
+                    : "Нет подтверждения. Проверьте Wi-Fi, часы и версию 0.4 на ПК. Если доступ отозван, "
+                      + "повторите привязку по QR-коду.";
+                runOnUiThread(() -> {
+                    if (id == operation) {
+                        wait.dismiss();
+                        toast(error);
+                    }
+                });
             }
-        }).start();
+        }, "JarvisPair").start();
+    }
+    static class PairError extends Exception {
+        PairError(String message) {
+            super(message);
+        }
+    }
+    protected void onDestroy() {
+        operation++;
+        h.removeCallbacks(checkPC);
+        super.onDestroy();
     }
 
     LinkedHashMap<String, String> catalog() {
@@ -414,7 +586,7 @@ public class Main extends Activity {
         LinearLayout l = inner();
         line(l,
             "В Jarvis PC нажмите «Программы для запуска», чтобы добавить или убрать программу. Здесь "
-            + "обновите список и выберите программу для новой фразы.",
+                + "обновите список, выберите программу и напишите, например, «открой игру».",
             15, SUB, 4);
         if (catalog().isEmpty())
             line(l, "Подключите Jarvis PC и загрузите список разрешённых программ.", 14, MINT, 3);
@@ -433,19 +605,24 @@ public class Main extends Activity {
     void forget() {
         new AlertDialog.Builder(this)
             .setTitle("Забыть компьютер?")
-            .setMessage("Адреса, ключ и список программ будут удалены с телефона. Сценарии останутся.")
+            .setMessage("Этот телефон забудет ключ и список программ. Сценарии и настройки ИИ останутся. На "
+                        + "ПК отзовите доступ отдельно.")
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Забыть",
                 (d, i) -> {
                     p.edit()
                         .remove("ip")
+                        .remove("deviceId")
+                        .remove("deviceToken")
                         .remove("mac")
                         .remove("bc")
                         .remove("key")
                         .remove("catalog")
                         .apply();
                     refresh();
-                    toast("Данные подключения удалены");
+                    operation++;
+                    showComputer();
+                    toast("Данные подключения удалены. На ПК можно отозвать доступ в списке телефонов.");
                 })
             .show();
     }
@@ -455,7 +632,8 @@ public class Main extends Activity {
         EditText mac = field(l, "MAC сетевой карты", p.getString("mac", "")),
                  bc = field(l, "Широковещательный адрес", p.getString("bc", "")),
                  ip = field(l, "Локальный IP компьютера", p.getString("ip", "")),
-                 key = field(l, "Ключ из Jarvis PC", p.getString("key", ""));
+                 key = field(l, "Постоянный ключ ПК", p.getString("key", ""));
+        key.setHint(linked() ? "Уже привязан • оставьте пустым" : "20 знаков из окна ПК");
         key.setInputType(129);
         key.setSaveEnabled(false);
         key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -472,34 +650,32 @@ public class Main extends Activity {
                     if (!k.matches("[A-F0-9]{20}"))
                         throw new Exception();
                 }
-                if (!b.isEmpty() || !m.isEmpty() || k.isEmpty()) {
+                if (!b.isEmpty() || !m.isEmpty() || (k.isEmpty() && !linked())) {
                     Link.local(b);
                     Link.magic(m);
                 }
                 if (!i.isEmpty())
                     Link.local(i);
-                p.edit()
-                    .putString("ip", i)
-                    .putString("bc", b)
-                    .putString("mac", m)
-                    .putString("key", k)
-                    .remove("catalog")
-                    .apply();
+                if (!k.isEmpty() || linked()) {
+                    Link.local(i);
+                    d.dismiss();
+                    sync(new String[] {"", i, b, m, k});
+                    return;
+                }
+                p.edit().putString("ip", i).putString("bc", b).putString("mac", m).remove("key").apply();
                 refresh();
+                showComputer();
                 d.dismiss();
-                if (!k.isEmpty())
-                    sync(null);
-                else
-                    toast("Wake-on-LAN настроен");
+                toast("Wake-on-LAN настроен");
             } catch (Exception e) {
                 toast("Проверьте адреса и ключ из 20 символов");
             }
         });
         line(l,
-            "Для Wake-on-LAN достаточно MAC и широковещательного адреса. Для управления Windows нужны IP и "
-            + "ключ. Пустые поля очистят прежние настройки.",
+            "Для включения ПК нужны MAC и широковещательный адрес. Для команд укажите IP компьютера. Если IP "
+            + "изменился, введите новый адрес. Сохранённый ключ подставится автоматически.",
             13, SUB, 10);
-        if (p.contains("ip"))
+        if (p.contains("ip") || linked())
             btn(l, "Забыть компьютер", v -> {
                 d.dismiss();
                 forget();
@@ -515,6 +691,12 @@ public class Main extends Activity {
         EditText phrase = field(l, "Фраза • русские слова без пунктуации", old);
         if (!old.isEmpty())
             phrase.setEnabled(false);
+        if (preselected != null) {
+            phrase.setHint("Например, открой игру");
+            line(l,
+                "После «Джарвис» скажите именно эту фразу. Название программы произносить не обязательно.",
+                14, MINT, 6);
+        }
         Spinner sp = new Spinner(this);
         sp.setAdapter(
             new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, Ear.labels));
@@ -526,8 +708,7 @@ public class Main extends Activity {
         ids.add(0, "");
         names.add(0, "Выберите программу");
         Spinner apps = new Spinner(this);
-        apps.setAdapter(
-            new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, names));
+        apps.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, names));
         l.addView(apps, -1, dp(52));
         String existing = preselected != null ? preselected : p.getString("app/" + old, Commands.app(old));
         apps.setSelection(Math.max(0, ids.indexOf(existing)));
@@ -558,8 +739,8 @@ public class Main extends Activity {
         });
         line(l,
             "Выберите файл до 30 секунд. Для часов и выключения звук сыграет в конце, для остальных "
-            + "действий заменит ответ. Выключение требует отдельного подтверждения. Для своих фраз "
-            + "используйте слова из словаря Vosk.",
+                + "действий заменит ответ. Выключение требует отдельного подтверждения. Для своих фраз "
+                + "используйте слова из словаря Vosk.",
             13, SUB, 8);
         AlertDialog d = dialog("Сценарий", l);
         btn(l, "Сохранить", v -> {
@@ -578,7 +759,7 @@ public class Main extends Activity {
                 toast("Выберите программу из списка");
                 return;
             }
-            if (Commands.cancel(s)) {
+            if (Commands.cancel(s) || PcAction.end(s)) {
                 toast("Слова отмены зарезервированы");
                 return;
             }
@@ -599,8 +780,7 @@ public class Main extends Activity {
             d.dismiss();
         });
         if (!old.isEmpty())
-            btn(l,
-                Arrays.asList(Ear.defaults).contains(old) ? "Вернуть исходное действие" : "Удалить фразу",
+            btn(l, Arrays.asList(Ear.defaults).contains(old) ? "Вернуть исходное действие" : "Удалить фразу",
                 v -> {
                     p.edit()
                         .remove("cmd/" + old)

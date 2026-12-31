@@ -68,20 +68,81 @@ class Link {
         return "OK".equals(request(ip, key, off ? "OFF" : "PING"));
     }
 
-    static String request(String ip, String key, String verb) throws Exception {
-        if (!key.matches("[A-F0-9]{20}") || !verb.matches("PING|LIST|OFF|OPEN:[a-z0-9]{1,16}"))
-            throw new IllegalArgumentException();
+    private static byte[] exchange(String ip, String msg, int timeout) throws Exception {
         try (DatagramSocket s = new DatagramSocket()) {
             s.connect(local(ip), 45173);
-            s.setSoTimeout(2400);
-            String payload = verb + " " + System.currentTimeMillis() / 1000 + " " + UUID.randomUUID();
-            String msg = payload + " " + tag(key, payload);
+            s.setSoTimeout(timeout);
             byte[] req = bytes(msg);
             s.send(new DatagramPacket(req, req.length));
             DatagramPacket reply = new DatagramPacket(new byte[4096], 4096);
             s.receive(reply);
-            byte[] body = Arrays.copyOf(reply.getData(), reply.getLength());
-            return parseReply(verb, key, payload, msg, body);
+            return Arrays.copyOf(reply.getData(), reply.getLength());
+        }
+    }
+    static String request(String ip, String key, String verb) throws Exception {
+        if (!key.matches("[A-F0-9]{64}")
+            || !verb.matches("PING|LIST|OFF|OPEN:[a-z0-9]{1,16}|DO:[a-z_]{1,26}(?::[A-Za-z0-9_-]{1,860})?"))
+            throw new IllegalArgumentException();
+        String payload = verb + " " + System.currentTimeMillis() / 1000 + " " + UUID.randomUUID();
+        String msg = payload + " " + tag(key, payload);
+        return parseReply(verb, key, payload, msg,
+            exchange(ip, msg,
+                verb.startsWith("DO:youtube_") ? 33000
+                    : verb.startsWith("DO:")   ? 4000
+                                               : 2400));
+    }
+    static String hex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) sb.append(String.format(Locale.ROOT, "%02X", b & 255));
+        return sb.toString();
+    }
+    static final class Enrollment {
+        private final PrivateKey privateKey;
+        final String code, verb;
+        Enrollment(String model) throws Exception {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            KeyPair keys = generator.generateKeyPair();
+            privateKey = keys.getPrivate();
+            java.security.interfaces.RSAPublicKey pub =
+                (java.security.interfaces.RSAPublicKey) keys.getPublic();
+            byte[] m = pub.getModulus().toByteArray();
+            byte[] modulus = Arrays.copyOfRange(m, m.length - 256, m.length);
+            code = hex(MessageDigest.getInstance("SHA-256").digest(modulus)).substring(0, 8);
+            model = model.replaceAll("[^\\p{L}\\p{N} ._()+-]", "").trim();
+            if (model.isEmpty())
+                model = "Android";
+            byte[] name = model.substring(0, Math.min(30, model.length())).getBytes(StandardCharsets.UTF_8);
+            verb = "JOIN:" + Base64.getEncoder().encodeToString(modulus) + ":"
+                + Base64.getEncoder().encodeToString(name);
+        }
+        String poll(String ip, String key) throws Exception {
+            if (!key.matches("[A-F0-9]{20}"))
+                throw new IllegalArgumentException();
+            String payload = verb + " " + System.currentTimeMillis() / 1000 + " " + UUID.randomUUID();
+            String msg = payload + " " + tag(key, payload);
+            String reply = new String(exchange(ip, msg, 1900), StandardCharsets.US_ASCII);
+            if (reply.indexOf(' ') != 44)
+                throw new GeneralSecurityException();
+            String state = reply.substring(45);
+            if (!MessageDigest.isEqual(
+                    bytes(tag(key, "JOIN " + msg + " " + state)), bytes(reply.substring(0, 44))))
+                throw new GeneralSecurityException();
+            if (!state.startsWith("GRANTED:")) {
+                if (!state.matches("WAIT|BUSY|DENIED|INVALID|FULL|EXPIRED"))
+                    throw new GeneralSecurityException();
+                return state;
+            }
+            javax.crypto.Cipher cipher =
+                javax.crypto.Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, privateKey,
+                new javax.crypto.spec.OAEPParameterSpec("SHA-256", "MGF1",
+                    java.security.spec.MGF1ParameterSpec.SHA256,
+                    javax.crypto.spec.PSource.PSpecified.DEFAULT));
+            byte[] secret = cipher.doFinal(Base64.getDecoder().decode(state.substring(8)));
+            if (secret.length != 32)
+                throw new GeneralSecurityException();
+            return hex(secret);
         }
     }
 
@@ -100,8 +161,10 @@ class Link {
         }
         if (MessageDigest.isEqual(bytes(tag(key, "OK " + payload)), body))
             return "OK";
-        if (MessageDigest.isEqual(bytes(tag(key, "UNAVAILABLE " + msg)), body))
-            return "UNAVAILABLE";
+        for (String state : new String[] {
+                 "UNAVAILABLE", "MISSING", "RESULTS", "BROWSEREXT", "VIDEO", "PLAYBLOCKED", "FULLBLOCKED"})
+            if (MessageDigest.isEqual(bytes(tag(key, state + " " + msg)), body))
+                return state;
         throw new GeneralSecurityException();
     }
 }

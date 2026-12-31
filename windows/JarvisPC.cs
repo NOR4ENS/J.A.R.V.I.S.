@@ -11,10 +11,10 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading;
 
-[assembly: System.Reflection.AssemblyTitle("J.A.R.V.I.S. PC")]
-[assembly: System.Reflection.AssemblyProduct("J.A.R.V.I.S.")]
-[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.3.0.0")]
+[assembly:System.Reflection.AssemblyTitle("J.A.R.V.I.S. PC")]
+[assembly:System.Reflection.AssemblyProduct("J.A.R.V.I.S.")]
+[assembly:System.Reflection.AssemblyVersion("0.4.0.0")]
+[assembly:System.Reflection.AssemblyFileVersion("0.4.0.0")]
 
 class Protocol {
     public static string Tag(string k, string msg) {
@@ -34,7 +34,8 @@ class Protocol {
         Guid g;
         if (a.Length != 4 ||
             (a[0] != "PING" && a[0] != "OFF" && a[0] != "LIST" &&
-             !System.Text.RegularExpressions.Regex.IsMatch(a[0], "^OPEN:[a-z0-9]{1,16}$")) ||
+             !System.Text.RegularExpressions.Regex.IsMatch(a[0], @"\AOPEN:[a-z0-9]{1,16}\z") &&
+             !a[0].StartsWith("JOIN:", StringComparison.Ordinal) && PcAction.Parse(a[0]) == null) ||
             !long.TryParse(a[1], out t) || t < now - 45 || t > now + 45 ||
             !Guid.TryParseExact(a[2], "D", out g))
             return null;
@@ -42,7 +43,8 @@ class Protocol {
         if (a[3].Length != tag.Length)
             return null;
         int diff = 0;
-        for (int i = 0; i < tag.Length; i++) diff |= tag[i] ^ a[3][i];
+        for (int i = 0; i < tag.Length; i++)
+            diff |= tag[i] ^ a[3][i];
         if (diff != 0)
             return null;
         foreach (string id in new List<string>(seen.Keys))
@@ -100,9 +102,9 @@ class JarvisPC : Form {
     readonly System.Windows.Forms.Timer retry = new System.Windows.Forms.Timer { Interval = 5000 };
     readonly Programs programs;
     readonly ComboBox ips = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly Button enable = new Button { Text = "Разрешить связь", BackColor = Color.Aquamarine,
-                                          ForeColor = Color.Black, FlatStyle = FlatStyle.Flat };
-    readonly Button apps = new Button { Text = "Программы для запуска", FlatStyle = FlatStyle.Flat };
+    readonly Button enable = new JarvisButton { Text = "Разрешить связь", BackColor = Color.Aquamarine,
+                                                ForeColor = Color.Black, FlatStyle = FlatStyle.Flat };
+    readonly Button apps = new JarvisButton { Text = "Программы для запуска", FlatStyle = FlatStyle.Flat };
     readonly Button showCode =
         new JarvisButton { Text = "Показать QR-код", Enabled = false, FlatStyle = FlatStyle.Flat };
     IPAddress bound;
@@ -178,12 +180,18 @@ class JarvisPC : Form {
             ips.SelectedItem = ip.ToString();
             enable.Enabled = false;
             ips.Enabled = false;
-            showCode.Enabled = true;
-            status.Text = "Связь разрешена. Сканируйте QR-код на телефоне или введите ключ вручную.";
+            Preview();
+            enable.Enabled = false;
+            enable.Text = "Связь разрешена";
+            netState.Text = "●   Приём команд включён";
+            netState.ForeColor = Accent;
+            status.Text = phones.Devices.Length > 0
+                              ? "Сеть сохранена. Доверенные телефоны могут отправлять команды."
+                              : "На Android нажмите «Подключить по QR-коду». Затем сверьте код на обоих " +
+                                "устройствах и подтвердите телефон здесь.";
             new Thread(new ThreadStart(() => Serve(ip, mask))) { IsBackground = true }.Start();
             if (!automatic)
-                File.WriteAllLines(Path.Combine(folderPath, "network.txt"),
-                                   new[] { ip.ToString(), adapter });
+                File.WriteAllLines(Path.Combine(folderPath, "network.txt"), new[] { ip.ToString(), adapter });
         } catch (Exception ex) {
             status.Text = ex.Message;
         }
@@ -198,20 +206,154 @@ class JarvisPC : Form {
             Connect(ip, true);
     }
 
+    readonly PictureBox art =
+        new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(16, 32, 47) };
+    readonly Label netState = new Label(), pairing = new Label();
+    readonly Button trust = new JarvisButton(), deny = new JarvisButton(), devicesButton = new JarvisButton(),
+                    browser = new JarvisButton();
+    readonly CheckBox check = new CheckBox { Text = "Показать" };
+    readonly System.Windows.Forms.Timer hideTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+    readonly TrustedPhones phones;
+    readonly DesktopActions actions;
+    string qrData;
+    int reveal, keySeconds;
+    DateTime hideAt, keyHideAt;
+    TrustedPhones.Phone displayed;
+    static readonly Color Accent = Color.FromArgb(102, 238, 208), Muted = Color.FromArgb(166, 191, 208),
+                          PanelColor = Color.FromArgb(17, 38, 55);
+    void Place(Control c, int x, int y, int width, int height) {
+        c.SetBounds(x, y, width, height);
+        Controls.Add(c);
+    }
+    Label Caption(string text, int x, int y, int w, int h, int size, Color color) {
+        var label = new Label { Text = text, Font = new Font("Segoe UI", size), ForeColor = color,
+                                TextAlign = ContentAlignment.MiddleLeft };
+        Place(label, x, y, w, h);
+        return label;
+    }
+    void Btn(Button b, string text, int x, int y, int width, int height, bool primary) {
+        b.FlatStyle = FlatStyle.Flat;
+        b.Text = text;
+        b.BackColor = primary ? Accent : PanelColor;
+        b.ForeColor = primary ? BackColor : ForeColor;
+        b.FlatAppearance.BorderColor = primary ? Accent : Color.FromArgb(51, 89, 107);
+        b.FlatAppearance.MouseOverBackColor =
+            primary ? Color.FromArgb(155, 255, 229) : Color.FromArgb(30, 65, 83);
+        b.Cursor = Cursors.Hand;
+        Place(b, x, y, width, height);
+    }
+    void Picture(Image img) {
+        var old = art.Image;
+        art.Image = img;
+        if (old != null)
+            old.Dispose();
+    }
+    void HideCode() {
+        if (reveal <= 0)
+            return;
+        reveal = 0;
+        showCode.Text = "Показать QR-код";
+        Picture(null);
+        if (qrData != null)
+            Picture(PairCode.Cover(qrData));
+    }
+    void Preview() {
+        HideCode();
+        check.Checked = false;
+        Picture(null);
+        qrData = null;
+        showCode.Enabled = false;
+        if (ips.SelectedItem == null)
+            return;
+        try {
+            qrData = PairCode.ForAddress(IPAddress.Parse((string)ips.SelectedItem), key);
+            Picture(PairCode.Cover(qrData));
+            showCode.Enabled = socket != null && left == 0;
+        } catch (Exception err) {
+            status.Text = err.Message;
+        }
+    }
+    void RefreshPhones() {
+        displayed = phones.Pending;
+        bool waiting = displayed != null;
+        devicesButton.Text = "Доверенные телефоны   ·   " + phones.Devices.Length;
+        pairing.Text = waiting
+                           ? "Сверьте код  ·  " + displayed.Id.Substring(0, 8) + "\n" + displayed.Name
+                           : "Телефон запомнит этот ПК. При повторном запуске подтверждение не понадобится.";
+        pairing.ForeColor = waiting ? Accent : Muted;
+        trust.Visible = deny.Visible = waiting;
+        devicesButton.Visible = !waiting;
+        if (waiting) {
+            HideCode();
+            check.Checked = false;
+        }
+    }
+    void ManagePhones() {
+        using (var d =
+                   new Form { Text = "Доверенные телефоны", StartPosition = FormStartPosition.CenterParent,
+                              ClientSize = new Size(490, 325), Font = new Font("Segoe UI", 10),
+                              FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false,
+                              MinimizeBox = false }) {
+            var info = new Label();
+            info.SetBounds(18, 15, 454, 60);
+            d.Controls.Add(info);
+            var list = new ListBox { HorizontalScrollbar = true };
+            list.SetBounds(18, 80, 454, 174);
+            d.Controls.Add(list);
+            var remove = new Button { Text = "Отозвать доступ" };
+            remove.SetBounds(18, 266, 213, 40);
+            d.Controls.Add(remove);
+            var close = new Button { Text = "Готово", DialogResult = DialogResult.OK };
+            close.SetBounds(250, 266, 222, 40);
+            d.Controls.Add(close);
+            Action refresh = () => {
+                list.Items.Clear();
+                foreach (var p in phones.Devices)
+                    list.Items.Add(p);
+                info.Text = list.Items.Count == 0
+                                ? "Пока нет доверенных телефонов. Откройте QR-код и отсканируйте его в " +
+                                  "приложении Android."
+                                : "Эти телефоны могут управлять ПК без повторного запроса. После отзыва " +
+                                  "для команд нужно заново подтвердить телефон.";
+                remove.Enabled = list.Items.Count != 0;
+                if (remove.Enabled)
+                    list.SelectedIndex = 0;
+            };
+            remove.Click += (s, e) => {
+                var p = list.SelectedItem as TrustedPhones.Phone;
+                if (p == null)
+                    return;
+                if (MessageBox.Show(d, "Отключить «" + p + "»?", "Отозвать доступ", MessageBoxButtons.YesNo,
+                                    MessageBoxIcon.Question,
+                                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    return;
+                try {
+                    phones.Revoke(p, DateTime.UtcNow);
+                    refresh();
+                    RefreshPhones();
+                    status.Text = "Доступ телефона отозван.";
+                } catch (Exception err) {
+                    info.Text = err.Message;
+                }
+            };
+            refresh();
+            d.ShowDialog(this);
+        }
+    }
     public JarvisPC(bool startup) {
         Text = "J.A.R.V.I.S. PC";
-        Font = new Font("Segoe UI", 11);
-        ClientSize = new Size(490, 487);
+        Font = new Font("Segoe UI", 10);
+        AutoScaleMode = AutoScaleMode.None;
+        ClientSize = new Size(688, 570);
         BackColor = Color.FromArgb(9, 20, 32);
         ForeColor = Color.White;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        Label title =
-            new Label { Text = "J A R V I S     /     К О М П Ь Ю Т Е Р", ForeColor = Color.Aquamarine };
-        title.SetBounds(24, 22, 440, 28);
-        Controls.Add(title);
         Directory.CreateDirectory(folderPath);
         programs = new Programs(folderPath);
+        actions = new DesktopActions(programs);
+        phones = new TrustedPhones(folderPath);
+        key = Key();
         string file = Path.Combine(folderPath, "network.txt");
         if (File.Exists(file)) {
             string[] rows = File.ReadAllLines(file);
@@ -220,160 +362,347 @@ class JarvisPC : Form {
                 savedAdapter = rows[1];
             }
         }
-        ips.SetBounds(24, 62, 205, 32);
-        Controls.Add(ips);
-        RefreshAddresses();
-        ips.DropDown += (o, e) => RefreshAddresses();
-        enable.SetBounds(248, 58, 215, 36);
-        Controls.Add(enable);
-        var lbl = new Label { Text = "Ключ для телефона" };
-        lbl.SetBounds(24, 115, 190, 30);
-        Controls.Add(lbl);
-        key = Key();
-        var keyBox = new TextBox { ReadOnly = true, Text = key, UseSystemPasswordChar = true,
-                                   Font = new Font("Consolas", 13) };
-        keyBox.SetBounds(24, 146, 275, 32);
-        Controls.Add(keyBox);
-        var check = new CheckBox { Text = "Показать" };
-        check.SetBounds(315, 144, 140, 30);
-        check.CheckedChanged += (o, e) => keyBox.UseSystemPasswordChar = !check.Checked;
-        Controls.Add(check);
-        status.SetBounds(24, 193, 449, 62);
-        status.Text =
-            "Выберите адрес домашней сети и разрешите связь. Закрытие окна останавливает программу.";
-        Controls.Add(status);
-        cancel.SetBounds(24, 270, 438, 46);
-        cancel.Text = "Отменить выключение";
-        cancel.Enabled = false;
-        cancel.FlatStyle = FlatStyle.Flat;
-        cancel.Click += (o, e) => {
-            apps.Enabled = showCode.Enabled = true;
-            timer.Stop();
-            left = 0;
-            cancel.Enabled = false;
-            TopMost = false;
-            status.Text = "Выключение отменено. Связь разрешена.";
-        };
-        Controls.Add(cancel);
-        timer.Interval = 1000;
-        timer.Tick += (o, e) => {
-            if (--left <= 0) {
-                timer.Stop();
-                apps.Enabled = showCode.Enabled = true;
-                cancel.Enabled = false;
-                TopMost = false;
-                status.Text = "Запрошено завершение работы Windows.";
-                try {
-                    Process.Start(
-                        new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"),
-                                             "/s /t 0") { UseShellExecute = false, CreateNoWindow = true });
-                } catch (Exception err) {
-                    status.Text = err.Message;
-                }
-            } else
-                ShowTime();
-        };
-        var art = new PictureBox { Image = PairCode.Cover(), SizeMode = PictureBoxSizeMode.StretchImage };
-        art.SetBounds(24, 340, 116, 116);
-        Controls.Add(art);
-        showCode.SetBounds(156, 340, 306, 50);
-        Controls.Add(showCode);
-        showCode.Click += (o, e) => {
+        Caption("J.A.R.V.I.S.   /   ПК   0.4", 24, 11, 310, 36, 15, Accent);
+        netState.Text = "Связь выключена";
+        netState.TextAlign = ContentAlignment.MiddleRight;
+        netState.ForeColor = Muted;
+        Place(netState, 353, 14, 311, 32);
+        Caption("IP этого компьютера в домашней сети", 24, 55, 430, 25, 10, Muted);
+        ips.Font = new Font("Consolas", 14);
+        Place(ips, 24, 87, 316, 36);
+        Btn(enable, "Разрешить связь", 358, 82, 306, 40, true);
+        Place(art, 24, 145, 238, 238);
+        Btn(showCode, "Показать QR-код", 24, 396, 238, 43, false);
+        showCode.Click += (s, e) => {
             try {
-                if (bound != null)
-                    PairCode.Show(this, PairCode.ForAddress(bound, key));
+                if (reveal > 0) {
+                    HideCode();
+                    return;
+                }
+                if (qrData == null || bound == null)
+                    return;
+                Picture(PairCode.Encode(qrData));
+                reveal = 45;
+                hideAt = DateTime.UtcNow.AddSeconds(45);
+                showCode.Text = "Скрыть QR-код   ·   45 с";
             } catch (Exception err) {
                 status.Text = err.Message;
             }
         };
-
-        apps.SetBounds(156, 406, 306, 50);
-        Controls.Add(apps);
-        apps.Click += (o, e) => {
+        Caption("Постоянный ключ ПК для привязки", 288, 139, 378, 25, 10, Muted);
+        var keyBox = new TextBox { ReadOnly = true,
+                                   TabStop = false,
+                                   Text = key,
+                                   BackColor = PanelColor,
+                                   ForeColor = Color.White,
+                                   BorderStyle = BorderStyle.FixedSingle,
+                                   UseSystemPasswordChar = true,
+                                   Font = new Font("Consolas", 12) };
+        Place(keyBox, 288, 171, 256, 30);
+        Place(check, 560, 167, 110, 32);
+        check.CheckedChanged += (s, e) => {
+            keyBox.UseSystemPasswordChar = !check.Checked;
+            keySeconds = check.Checked ? 45 : 0;
+            keyHideAt = DateTime.UtcNow.AddSeconds(45);
+        };
+        Deactivate += (s, e) => {
+            HideCode();
+            check.Checked = false;
+        };
+        Place(pairing, 288, 209, 376, 55);
+        pairing.TextAlign = ContentAlignment.MiddleLeft;
+        pairing.AutoEllipsis = true;
+        Btn(trust, "Доверять этому телефону", 288, 272, 248, 44, true);
+        Btn(deny, "Отклонить", 546, 272, 118, 44, false);
+        Btn(devicesButton, "Доверенные телефоны", 288, 272, 376, 44, false);
+        devicesButton.Click += (s, e) => ManagePhones();
+        trust.Click += (s, e) => {
+            try {
+                status.Text = phones.Approve(displayed, DateTime.UtcNow)
+                                  ? "Телефон добавлен. Дождитесь подтверждения на Android."
+                                  : "Запрос истёк. Подключитесь ещё раз.";
+                RefreshPhones();
+            } catch (Exception err) {
+                status.Text = err.Message;
+            }
+        };
+        deny.Click += (s, e) => {
+            phones.Deny(DateTime.UtcNow);
+            RefreshPhones();
+            status.Text = "Запрос отклонён.";
+        };
+        RefreshPhones();
+        Btn(apps, "Программы для запуска", 288, 334, 376, 44, false);
+        apps.Click += (s, e) => {
             try {
                 programs.Manage(this);
             } catch (Exception err) {
                 status.Text = err.Message;
             }
         };
-        enable.Click += (o, e) => {
+        Btn(browser, "Браузер и YouTube   ·   " + programs.Browser.Label, 288, 396, 376, 43, false);
+        browser.AutoEllipsis = true;
+        browser.Click += (s, e) => {
+            try {
+                programs.Browser.Configure(this);
+                browser.Text = "Браузер и YouTube   ·   " + programs.Browser.Label;
+            } catch (Exception err) {
+                status.Text = err.Message;
+            }
+        };
+        Place(status, 24, 450, 640, 57);
+        status.TextAlign = ContentAlignment.MiddleLeft;
+        status.Text = "Выберите IP домашней сети и разрешите связь один раз. Чтобы принимать команды, " +
+                      "оставьте программу открытой.";
+        Btn(cancel, "Отменить выключение", 24, 511, 640, 40, false);
+        cancel.Enabled = false;
+        cancel.Visible = false;
+        autoStart.Text = "Запускать при входе в Windows";
+        autoStart.ForeColor = Muted;
+        Place(autoStart, 24, 516, 348, 30);
+        try {
+            autoStart.Checked = StartupEnabled();
+        } catch {
+            autoStart.Enabled = false;
+        }
+        autoStart.Click += (s, e) => {
+            try {
+                SetStartup(autoStart.Checked);
+                status.Text = autoStart.Checked ? "При входе в Windows программа запустится свёрнутой."
+                                                : "Автозапуск этой версии отключён.";
+            } catch (Exception ex) {
+                autoStart.Checked = !autoStart.Checked;
+                status.Text = ex.Message;
+            }
+        };
+        cancel.Click += (s, e) => {
+            timer.Stop();
+            left = 0;
+            LockControls(false);
+            status.Text = "Выключение отменено. Связь разрешена.";
+        };
+        timer.Interval = 1000;
+        timer.Tick += (s, e) => {
+            if (--left > 0) {
+                ShowTime();
+                return;
+            }
+            timer.Stop();
+            LockControls(false);
+            status.Text = "Запрошено завершение работы Windows.";
+            try {
+                Process.Start(
+                    new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"),
+                                         "/s /t 0") { UseShellExecute = false, CreateNoWindow = true });
+            } catch (Exception err) {
+                status.Text = err.Message;
+            }
+        };
+        hideTimer.Tick += (s, e) => {
+            if (reveal == 1 || reveal > 0 && DateTime.UtcNow >= hideAt)
+                HideCode();
+            else if (reveal > 1)
+                showCode.Text = "Скрыть QR-код   ·   " + (--reveal) + " с";
+            if (keySeconds > 0 && (--keySeconds == 0 || DateTime.UtcNow >= keyHideAt))
+                check.Checked = false;
+            if (phones.Expire(DateTime.UtcNow)) {
+                RefreshPhones();
+                if (left == 0)
+                    status.Text = "Запрос истёк. Попробуйте ещё раз.";
+            }
+        };
+        hideTimer.Start();
+        RefreshAddresses();
+        Preview();
+        ips.DropDown += (s, e) => RefreshAddresses();
+        ips.SelectedIndexChanged += (s, e) => Preview();
+        enable.Click += (s, e) => {
             if (ips.SelectedIndex >= 0)
                 Connect(IPAddress.Parse((string)ips.SelectedItem), false);
             else
-                status.Text = "Не найден локальный IPv4. Проверьте сеть и откройте список адресов снова.";
+                status.Text = "Нет локального IPv4. Проверьте подключение и откройте список ещё раз.";
         };
-        if (startup && savedAddress != null) {
-            WindowState = FormWindowState.Minimized;
-            status.Text = "Ожидаю домашнюю сеть. При смене IP выберите новый адрес.";
+        if (savedAddress != null) {
+            if (startup)
+                WindowState = FormWindowState.Minimized;
+            status.Text = "Ожидаю сохранённую сеть. При смене IP выберите новый адрес.";
             retry.Tick += (s, e) => RestoreNetwork();
             Shown += (s, e) => {
                 retry.Start();
                 RestoreNetwork();
             };
         }
-        FormClosing += (o, e) => {
+        FormClosing += (s, e) => {
             closed = true;
             retry.Stop();
             timer.Stop();
+            hideTimer.Stop();
             if (socket != null)
                 socket.Close();
-            art.Image.Dispose();
+            Picture(null);
         };
+    }
+    readonly CheckBox autoStart = new CheckBox();
+    const string StartupName = "JarvisPublicPC";
+    const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    static string StartupCommand() {
+        return "\"" + Application.ExecutablePath + "\" --startup";
+    }
+    static bool StartupEnabled() {
+        using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(StartupKey)) return k != null &&
+            String.Equals(k.GetValue(StartupName) as string, StartupCommand(),
+                          StringComparison.OrdinalIgnoreCase);
+    }
+    static void SetStartup(bool enabled) {
+        using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(StartupKey)) {
+            if (enabled)
+                k.SetValue(StartupName, StartupCommand());
+            else if (StartupEnabled())
+                k.DeleteValue(StartupName, false);
+        }
+    }
+    void LockControls(bool countdown) {
+        if (countdown) {
+            HideCode();
+            check.Checked = false;
+            foreach (Form d in OwnedForms)
+                if (d.Modal)
+                    d.Close();
+        }
+        trust.Enabled = deny.Enabled = devicesButton.Enabled = apps.Enabled = browser.Enabled =
+            check.Enabled = showCode.Enabled = !countdown;
+        autoStart.Visible = !countdown;
+        cancel.Visible = countdown;
+        TopMost = cancel.Enabled = countdown;
     }
 
     void ShowTime() {
-        status.Text =
-            "Завершение работы через " + left + " с.\nСохраните документы или отмените выключение.";
+        status.Text = "Завершение работы через " + left + " с.\nСохраните документы или отмените выключение.";
     }
 
+    static string Describe(string result) {
+        switch (result) {
+        case "OK":
+            return "Команда телефона выполнена.";
+        case "MISSING":
+            return "Диск или папка недоступны.";
+        case "RESULTS":
+            return "Открыты результаты поиска. Для выбора видео подключите расширение.";
+        case "BROWSEREXT":
+            return "Проверьте расширение в разделе «Браузер и YouTube».";
+        case "VIDEO":
+            return "Нет подходящего видео для этой команды.";
+        case "PLAYBLOCKED":
+            return "Нажмите воспроизведение в браузере.";
+        case "FULLBLOCKED":
+            return "Браузер не разрешил полноэкранный режим.";
+        default:
+            return "Эта команда пока недоступна.";
+        }
+    }
     void Serve(IPAddress local, IPAddress mask) {
         while (!closed) {
             try {
                 IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
                 byte[] data = socket.Receive(ref remote);
-                if (data.Length > 150)
+                if (data.Length > 1024 || !SameNetwork(remote.Address, local, mask))
                     continue;
-                if (!SameNetwork(remote.Address, local, mask))
-                    continue;
-                string msg = Encoding.ASCII.GetString(data);
-                string response = auth.Check(msg, key, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-                if (response == null)
-                    continue;
-                string command = msg.Split(' ')[0];
+                string msg = Encoding.ASCII.GetString(data), command = msg.Split(' ')[0], response = null;
+                PcAction action = PcAction.Parse(command);
+                if (command == "OPEN:files" || command == "OPEN:browser")
+                    action = PcAction.Parse("DO:" + command.Substring(5));
+                string videoKey = null;
                 Invoke(new Action(() => {
-                    if (command == "LIST") {
-                        response = Protocol.CatalogReply(key, msg, programs.Catalog());
+                    long time = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    if (command.StartsWith("JOIN:", StringComparison.Ordinal)) {
+                        if (left != 0 || auth.Check(msg, key, time) == null)
+                            return;
+                        string state = phones.Join(command, DateTime.UtcNow);
+                        if (displayed != phones.Pending) {
+                            RefreshPhones();
+                            if (displayed != null) {
+                                if (WindowState == FormWindowState.Minimized)
+                                    WindowState = FormWindowState.Normal;
+                                status.Text =
+                                    "Новый телефон. Сравните 8 знаков на обоих экранах перед подтверждением.";
+                            }
+                        }
+                        response = Protocol.Tag(key, "JOIN " + msg + " " + state) + " " + state;
                         return;
                     }
-                    if (command.StartsWith("OPEN:", StringComparison.Ordinal)) {
-                        if (left > 0 || !programs.Launch(command.Substring(5))) {
-                            response = Protocol.Tag(key, "UNAVAILABLE " + msg);
+                    // A pairing code is never a command key. No fallback for old clients.
+                    foreach (var device in phones.Devices) {
+                        string secret = device.Secret;
+                        response = auth.Check(msg, secret, time);
+                        if (response == null)
+                            continue;
+                        device.Envelope = null;
+                        if (command == "PING") {
+                            if (left == 0 && displayed == null)
+                                netState.Text = "●   Последняя связь в " + DateTime.Now.ToString("HH:mm");
                             return;
                         }
-                        status.Text = "Программа запущена по запросу телефона.";
+                        if (command == "LIST") {
+                            response = Protocol.CatalogReply(secret, msg, programs.Catalog());
+                            if (left == 0 && displayed == null)
+                                status.Text = "Список программ отправлен  ·  " + device;
+                            return;
+                        }
+                        if (left > 0) {
+                            response = Protocol.Tag(secret, "UNAVAILABLE " + msg);
+                            return;
+                        }
+                        if (action != null) {
+                            if (action.Kind.StartsWith("youtube", StringComparison.Ordinal) &&
+                                programs.Enabled("browser")) {
+                                videoKey = secret;
+                                return;
+                            }
+                            string state = action.Kind.StartsWith("youtube", StringComparison.Ordinal)
+                                               ? "UNAVAILABLE"
+                                               : actions.Run(action);
+                            if (state != "OK")
+                                response = Protocol.Tag(secret, state + " " + msg);
+                            status.Text = Describe(state);
+                            return;
+                        }
+                        if (command.StartsWith("OPEN:", StringComparison.Ordinal)) {
+                            if (!programs.Launch(command.Substring(5)))
+                                response = Protocol.Tag(secret, "UNAVAILABLE " + msg);
+                            else
+                                status.Text = "Программа запущена по запросу телефона.";
+                            return;
+                        }
+                        if (command != "OFF") {
+                            response = null;
+                            return;
+                        }
+                        left = 30;
+                        LockControls(true);
+                        WindowState = FormWindowState.Normal;
+                        Activate();
+                        ShowTime();
+                        timer.Start();
                         return;
                     }
-                    if (left > 0)
-                        return;
-                    if (command == "PING") {
-                        status.Text = "Телефон подключён. Можно свернуть окно.";
-                        return;
-                    }
-                    if (command != "OFF")
-                        return;
-                    // Keep the cancel button reachable even when the QR or app dialog is open.
-                    foreach (Form dialog in OwnedForms)
-                        if (dialog.Modal) dialog.Close();
-                    apps.Enabled = showCode.Enabled = false;
-                    left = 30;
-                    WindowState = FormWindowState.Normal;
-                    TopMost = true;
-                    Activate();
-                    cancel.Enabled = true;
-                    ShowTime();
-                    timer.Start();
                 }));
-                var bytes = Encoding.ASCII.GetBytes(response);
+                if (response == null)
+                    continue;
+                if (videoKey != null) {
+                    string state;
+                    try {
+                        state = programs.Browser.Youtube(action);
+                    } catch {
+                        state = "UNAVAILABLE";
+                    }
+                    if (state != "OK")
+                        response = Protocol.Tag(videoKey, state + " " + msg);
+                    Invoke(new Action(() => {
+                        if (left == 0)
+                            status.Text = Describe(state);
+                    }));
+                }
+                byte[] bytes = Encoding.ASCII.GetBytes(response);
                 socket.Send(bytes, bytes.Length, remote);
             } catch (SocketException) {
                 if (!closed)
@@ -389,8 +718,8 @@ class JarvisPC : Form {
         AppDomain.CurrentDomain.AssemblyResolve += (s, e) => {
             if (new System.Reflection.AssemblyName(e.Name).Name != "QRCoder")
                 return null;
-            using (var stream = typeof(JarvisPC).Assembly.GetManifestResourceStream("QRCoder.dll"))
-            using (var ms = new MemoryStream()) {
+            using (var stream = typeof(JarvisPC).Assembly.GetManifestResourceStream("QRCoder.dll")) using (
+                var ms = new MemoryStream()) {
                 stream.CopyTo(ms);
                 return System.Reflection.Assembly.Load(ms.ToArray());
             }
@@ -399,12 +728,13 @@ class JarvisPC : Form {
 
     [STAThread]
     static void Main(string[] args) {
+        if (NativeHost.StartIfNative(args))
+            return;
         bool created;
         using (var mutex = new Mutex(true, @"Local\JarvisPublicPC", out created)) {
             if (!created) {
                 if (args.Length == 0)
-                    MessageBox.Show("Jarvis уже запущен. Откройте окно на панели задач.",
-                                    "J.A.R.V.I.S. PC");
+                    MessageBox.Show("Jarvis уже запущен. Откройте окно на панели задач.", "J.A.R.V.I.S. PC");
                 return;
             }
             Dependencies();

@@ -43,7 +43,7 @@ def windows(temp, test=False):
     exe = temp / ('TestPC.exe' if test else 'JarvisPC.exe')
     options = ['/main:TestPC', TEST / 'TestPC.cs'] if test else ['/target:winexe']
     notice = ROOT / 'licenses/QRCoder-MIT.txt'
-    run(csc, '/nologo', '/codepage:65001', '/r:System.Security.dll', f'/r:{qr}',
+    run(csc, '/nologo', '/codepage:65001', '/r:System.Security.dll', '/r:System.Web.Extensions.dll', '/r:Microsoft.CSharp.dll', f'/r:{qr}',
         f'/resource:{qr},QRCoder.dll', f'/resource:{notice},QRCoder-MIT.txt',
         f'/out:{exe}', *options, *sorted((ROOT / 'windows').glob('*.cs')))
     # The portable binary must be able to load QRCoder without a sidecar DLL.
@@ -57,15 +57,17 @@ def windows(temp, test=False):
 def tests(temp):
     java = java_bin()
     zxing = fetch('zxing.jar')
-    run(java / 'javac.exe', '-encoding', 'UTF-8', '-cp', zxing, '-d', temp,
-        SRC / 'Link.java', SRC / 'Commands.java', *sorted(TEST.glob('*.java')))
+    cp = f"{zxing};{fetch('android-json.jar')}"
+    run(java / 'javac.exe', '-encoding', 'UTF-8', '-cp', cp, '-d', temp, SRC / 'Brain.java',
+        SRC / 'Link.java', SRC / 'Commands.java', SRC / 'Router.java', SRC / 'SpeechMatch.java', SRC / 'PcAction.java', *sorted(TEST.glob('*.java')))
 
     def invoke(cls, *args):
-        run(java / 'java.exe', '-cp', f'{temp};{zxing}', 'local.jarvis.app.' + cls,
+        run(java / 'java.exe', '-Dfile.encoding=UTF-8', '-cp', f'{temp};{cp}', 'local.jarvis.app.' + cls,
             *args, cwd=temp)
 
     invoke('TestJarvis')
     invoke('TestLink')
+    invoke('TestAssistant')
     windows(temp, test=True)
     invoke('TestJarvis', 'qr')
     invoke('TestLink', 'catalog')

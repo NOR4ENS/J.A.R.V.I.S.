@@ -1,0 +1,9 @@
+{
+ "manifest_version":3,"name":"J.A.R.V.I.S. • YouTube","version":"0.4.0",
+ "description":"Поиск и управление видео с привязанного телефона через Jarvis PC.",
+ "permissions":["nativeMessaging","storage"],"host_permissions":["https://www.youtube.com/*"],
+ "action":{"default_title":"J.A.R.V.I.S. • подключить модуль"},
+ "background":{"scripts":["background.js"]},
+ "content_scripts":[{"matches":["https://www.youtube.com/*"],"js":["player.js"],"run_at":"document_idle"}],
+ "browser_specific_settings":{"gecko":{"id":"youtube@jarvis.local","strict_min_version":"128.0","data_collection_permissions":{"required":["none"]}}}
+}
