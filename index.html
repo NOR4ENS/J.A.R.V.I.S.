@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>J.A.R.V.I.S. — голосовое управление Windows с Android</title>
+<meta name="description" content="Превратите Android-телефон в голосового помощника. Управляйте компьютером по домашней сети, запускайте программы, открывайте папки и задавайте вопросы.">
+<meta name="theme-color" content="#090f15"><meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; connect-src 'none'">
+<link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css"><script defer src="app.js"></script>
+</head>
+<body>
+<header class="wrap"><a class="logo" href="#home"><img src="mark.svg" width="32" height="32" alt="">J.A.R.V.I.S.</a>
+<nav aria-label="Навигация"><a href="#demo">Команды</a><a href="#install">Установка</a><a href="#faq">Вопросы</a></nav>
+<a class="repo" href="https://github.com/NOR4ENS/J.A.R.V.I.S.">GitHub <span aria-hidden="true">↗</span></a></header>
+<main id="home">
+<section class="hero wrap">
+<div class="lead"><div class="kicker"><i></i> Android <b>+</b> Windows <b>/</b> Бета 0.4.0</div>
+<h1>Управляйте ПК<br><em>голосом.</em></h1>
+<p>Превратите старый телефон в голосового помощника. Скажите «Джарвис», дождитесь ответа и попросите открыть папку, запустить игру или включить компьютер.</p>
+<div class="cta"><a class="primary" href="#download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Скачать 0.4.0</a><a href="#install">Как настроить <span>↓</span></a></div>
+</div>
+<div class="visual"><div class="scope"><canvas width="1000" height="1000" aria-hidden="true"></canvas><button class="listen" type="button" data-audio="listen" aria-label="Послушать приветствие"><svg viewBox="0 0 60 60" aria-hidden="true"><path d="M10 26v8m10-16v24m10-34v44m10-32v20m10-14v8"/></svg></button></div>
+<button class="sample" data-audio="listen" type="button"><span class="play" aria-hidden="true">▶</span><span id="sampleLabel">Послушать голос</span></button>
+<span id="audioStatus" class="sr" role="status"></span></div></section>
+<div class="strip"><div class="wrap"><span><b>01</b> Русская речь на телефоне</span><span><b>02</b> Связь по домашней сети</span><span><b>03</b> ИИ по желанию</span></div></div>
+<section id="demo" class="wrap section"><div class="kicker">01 <b>/</b> Команды</div>
+<h2>«Джарвис» <em>— «Слушаю, сэр»</em></h2>
+<p>Выберите фразу, чтобы послушать ответ. Это демонстрация. Сайт не включает микрофон и не отправляет команды на компьютер.</p>
+<div class="examples">
+<button type="button" data-audio="boot"><span class="play">▶</span><strong>Включи компьютер</strong><small>Телефон отправит сигнал Wake-on-LAN. Нужна поддержка сетевой карты.</small></button>
+<button type="button" data-audio="ok"><span class="play">▶</span><strong>Открой проводник</strong><small>После ответа скажите «диск си», а затем «загрузки». На продолжение есть 10 секунд.</small></button>
+<button type="button" data-audio="low"><span class="play">▶</span><strong>Тихий режим</strong><small>Джарвис снизит громкость ответов. Повторите команду, чтобы её вернуть.</small></button>
+<button type="button" data-audio="fine"><span class="play">▶</span><strong>Как у тебя дела?</strong><small>Телефон ответит встроенным голосом даже без интернета и подключения к ПК.</small></button>
+</div><div class="response" role="status">Нажмите ▶ на любой карточке</div></section>
+<section id="install" class="section wrap"><div class="kicker">02 <b>/</b> Установка</div>
+<h2>Подключите телефон</h2>
+<div class="setup"><ol><li><strong>Запустите оба приложения</strong><p>Установите APK на Android. Откройте EXE в Windows и выберите IP компьютера в домашней сети. Нажмите «Разрешить связь» один раз.</p></li>
+<li><strong>Сканируйте QR-код</strong><p>Нажмите «Показать QR-код» на ПК и «Подключить по QR-коду» на телефоне. Сверьте восемь знаков и нажмите «Доверять этому телефону» в Windows. Привязка сохранится.</p></li>
+<li><strong>Включите микрофон</strong><p>Скажите «Джарвис». После приветствия спросите «Который час?». Для команд Windows оставьте окно ПК открытым или свёрнутым.</p></li></ol>
+<figure><img src="pc.png" width="688" height="570" loading="lazy" alt="Окно программы на ПК с кнопкой подтверждения нового телефона и размытым QR-кодом"><figcaption>J.A.R.V.I.S. PC 0.4.0 · Пример с тестовыми данными</figcaption></figure></div></section>
+<section class="section wrap" id="download"><div class="kicker">03 <b>/</b> Публичная бета</div><h2>Скачать <em>0.4.0</em></h2>
+<p>Обновите обе программы вместе. При переходе с 0.3 подтвердите телефон один раз. Для локальных команд API-ключ не нужен.</p>
+<div class="downloads">
+<a href="v0.4.0/Jarvis.apk" download><small>Android 8+ · ARM</small><strong>Jarvis.apk <span>↓</span></strong></a>
+<a href="v0.4.0/JarvisPC.exe" download><small>Windows 10 / 11 · x64</small><strong>JarvisPC.exe <span>↓</span></strong></a>
+<a href="v0.4.0/Browser.zip" download><small>YouTube · дополнительно</small><strong>Расширение ZIP <span>↓</span></strong></a>
+</div>
+<div class="links"><a href="v0.4.0/SHA256SUMS.txt">Контрольные суммы</a><a href="https://github.com/NOR4ENS/J.A.R.V.I.S./blob/v0.4.0/docs/INSTALL.md">Инструкция и расширение ↗</a><a href="https://github.com/NOR4ENS/J.A.R.V.I.S./tree/v0.4.0">Исходный код ↗</a></div>
+</section>
+<section class="section wrap" id="faq"><div class="kicker">04 <b>/</b> Вопросы</div><h2>Как это работает?</h2>
+<details><summary>Телефон постоянно слушает?</summary><p>Пока вы не остановите микрофон, фоновая служба Android получает звук даже с заблокированным экраном. Vosk на телефоне распознаёт обращение «Джарвис». Приложение не сохраняет записи и не отправляет аудио. Чтобы остановить службу, нажмите кнопку в уведомлении или в приложении. После перезагрузки запустите её вручную.</p></details>
+<details><summary>Как включить ИИ и где хранится ключ?</summary><p>На Android откройте «Интеллект • Keyruo», введите свой API-ключ, включите обработку свободных запросов и сохраните. Ключ хранится на телефоне в зашифрованном виде. При включённом ИИ приложение отправляет в Keyruo текст незнакомого запроса и до восьми предыдущих реплик. Используется модель gpt-6.3-astra. Запросы и проверка подключения могут стоить денег. Для озвучки ответов установите офлайн-голос Android на русском языке.</p></details>
+<details><summary>Как назначить команде свою программу?</summary><p>На ПК откройте «Программы для запуска» и добавьте EXE. На Android выберите «Программы на ПК» → «Обновить список с ПК», нажмите на программу и впишите удобную фразу, например «открой игру». Сохраните и произнесите фразу после приветствия.</p></details>
+<details><summary>Какой IP выбрать и как отключить телефон?</summary><p>Выберите локальный IPv4 компьютера, подключённого к той же домашней сети, что и телефон. Если адрес изменится, укажите новый в настройках. В Windows откройте «Доверенные телефоны», выберите устройство и нажмите «Отозвать доступ». Команды подписаны, но их содержимое видно в сети. Не открывайте порты в интернет. Wake-on-LAN работает отдельно от списка доверенных устройств.</p></details>
+<details><summary>Что умеет расширение YouTube?</summary><p>Без расширения можно открыть результаты поиска. С ним помощник попробует запустить первое обычное видео, поставить на паузу или перемотать. Браузер может потребовать нажатия для воспроизведения. Распакуйте ZIP и следуйте инструкции в архиве. Временное дополнение Firefox нужно загрузить снова после перезапуска браузера.</p></details>
+</section></main>
+<footer class="wrap"><a class="logo" href="#home"><img src="mark.svg" width="28" height="28" alt="">J.A.R.V.I.S.</a><div class="links"><a href="https://github.com/NOR4ENS/J.A.R.V.I.S./blob/v0.4.0/SECURITY.md">Конфиденциальность</a><a href="https://github.com/NOR4ENS/J.A.R.V.I.S./blob/v0.4.0/THIRD_PARTY.md">Компоненты</a><a href="https://github.com/NOR4ENS/J.A.R.V.I.S./issues">Сообщить об ошибке ↗</a></div></footer>
+</body></html>
