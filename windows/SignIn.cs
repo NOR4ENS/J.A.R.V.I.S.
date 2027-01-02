@@ -8,7 +8,7 @@ using Microsoft.Win32;
 static class SignIn {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string Arguments = "--startup";
-    const int CreateOnly = 2, InteractiveToken = 3, LogonTrigger = 9, ExecAction = 0;
+    const int InteractiveToken = 3, LogonTrigger = 9, ExecAction = 0;
 
     static string Command {
         get { return "\"" + Application.ExecutablePath + "\" " + Arguments; }
@@ -45,8 +45,8 @@ static class SignIn {
                action.Arguments == Arguments;
     }
 
-    // null queries the existing entry without writing anything.
-    static bool Schedule(string name, bool? enable) {
+    // Only migrate our own legacy 0.4.1 task for this account and executable.
+    static bool Legacy(string name, bool remove) {
         SecurityIdentifier sid;
         using (var identity = WindowsIdentity.GetCurrent())
             sid = identity.User;
@@ -60,89 +60,66 @@ static class SignIn {
         } catch (FileNotFoundException) {
             // No task has been registered for this user.
         }
-        if (task != null) {
-            if (!MatchesTask(task, name, sid)) {
-                if (enable == true)
-                    throw new InvalidOperationException("Имя задания автозапуска уже занято другой программой.");
-                return false;
-            }
-            if (enable == false) {
-                root.DeleteTask(taskName, 0);
-                return false;
-            }
-            if (enable == true && !task.Enabled)
-                task.Enabled = true;
-            return task.Enabled;
-        }
-        if (enable != true)
+        if (task == null || !MatchesTask(task, name, sid))
             return false;
-
-        dynamic def = service.NewTask(0);
-        def.RegistrationInfo.Source = name;
-        def.RegistrationInfo.Description = "Запускает J.A.R.V.I.S. в трее при входе в Windows.";
-        def.Principal.UserId = sid.Value;
-        def.Principal.LogonType = InteractiveToken;
-        def.Principal.RunLevel = 0; // Least privilege.
-        def.Settings.Hidden = false;
-        def.Settings.ExecutionTimeLimit = "PT0S";
-        def.Settings.DisallowStartIfOnBatteries = false;
-        def.Settings.StopIfGoingOnBatteries = false;
-        dynamic trigger = def.Triggers.Create(LogonTrigger);
-        trigger.UserId = sid.Value;
-        trigger.Delay = "PT0S";
-        dynamic action = def.Actions.Create(ExecAction);
-        action.Path = Application.ExecutablePath;
-        action.Arguments = Arguments;
-        root.RegisterTaskDefinition(taskName, def, CreateOnly, sid.Value, null, InteractiveToken, null);
-        return true;
+        bool enabled = task.Enabled;
+        if (remove)
+            root.DeleteTask(taskName, 0);
+        return enabled;
     }
 
-    static bool TrySchedule(string name, bool? enable) {
-        try {
-            return Schedule(name, enable);
-        } catch (UnauthorizedAccessException) {
-        } catch (COMException) {
-        } catch (IOException) {
+    public static bool DisabledByWindows(string name) {
+        // Read only. Never override a choice made in Task Manager.
+        using (var key = Registry.CurrentUser.OpenSubKey(
+                   @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run")) {
+            byte[] flags = key == null ? null : key.GetValue(name) as byte[];
+            return flags != null && flags.Length > 0 && (flags[0] == 3 || flags[0] == 7);
         }
-        return false;
     }
 
     public static bool Enabled(string name) {
         using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
-            return MatchesRun(key, name) || TrySchedule(name, null);
+            return MatchesRun(key, name);
     }
 
-    public static bool Set(string name, bool enable) {
-        bool oldRun;
-        using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
-            oldRun = MatchesRun(key, name);
-
-        // Obtain write access before migrating so a read-only Run key cannot leave two starts.
-        using (var old = oldRun ? Registry.CurrentUser.OpenSubKey(RunKey, true) : null) {
-            if (!enable) {
-                if (oldRun)
-                    TrySchedule(name, false);
-                else
-                    Schedule(name, false);
-                if (MatchesRun(old, name))
-                    old.DeleteValue(name, false);
-                return false;
-            }
-            if (TrySchedule(name, true)) {
-                if (MatchesRun(old, name))
-                    old.DeleteValue(name, false);
-                return true;
-            }
+    public static bool Migrate(string name) {
+        try {
+            if (Legacy(name, false))
+                Set(name, true);
+        } catch (COMException) {
+            // Task Scheduler is optional for new installations.
+        } catch (UnauthorizedAccessException) {
         }
+        return Enabled(name);
+    }
 
-        // Standard per-user fallback if local policy disallows scheduling.
+    public static void Set(string name, bool enable) {
         using (var key = Registry.CurrentUser.CreateSubKey(RunKey)) {
-            if (MatchesRun(key, name))
-                return false;
-            if (key.GetValue(name) != null)
-                throw new InvalidOperationException("Имя записи автозапуска уже занято другой программой.");
-            key.SetValue(name, Command, RegistryValueKind.String);
+            bool ours = MatchesRun(key, name);
+            if (enable && !ours) {
+                if (key.GetValue(name) != null)
+                    throw new InvalidOperationException("Автозапуск уже настроен для другой копии. Отключите его там.");
+                if (Command.Length > 260)
+                    throw new InvalidOperationException("Переместите EXE в папку с более коротким путём.");
+                key.SetValue(name, Command, RegistryValueKind.String);
+            }
+            try {
+                // A missing scheduler must not prevent ordinary Run registration.
+                bool exists = false;
+                try {
+                    exists = Legacy(name, false);
+                } catch (COMException) {
+                } catch (UnauthorizedAccessException) {
+                }
+                if (exists)
+                    Legacy(name, true);
+                if (!enable && ours)
+                    key.DeleteValue(name, false);
+            } catch {
+                if (enable && !ours && MatchesRun(key, name))
+                    key.DeleteValue(name, false);
+                throw;
+            }
         }
-        return false;
     }
 }

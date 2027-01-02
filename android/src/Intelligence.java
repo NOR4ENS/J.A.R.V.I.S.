@@ -21,9 +21,88 @@ final class Intelligence {
     private TextView addressIssue, modelIssue, keyIssue;
     private LinearLayout advanced, keyGroup, effortGroup;
     private EditText key, address, model;
-    private CheckBox enabled, spoken, exact;
+    private CheckBox enabled, spoken, exact, pcVoice;
+    private volatile boolean cancelled;
     private Spinner level, format, auth;
-    private String displayedScope;
+    private String displayedScope, originalStamp;
+    private int displayedLevel = -1;
+    private TextView reveal, list, preview;
+    private boolean revealing, loaded, updatingKey;
+    private final Runnable hide = this::mask;
+    private final Set<String> verified = new HashSet<>();
+    private AlertDialog catalog;
+    private android.speech.tts.TextToSpeech sample;
+    private void previewSpeech() {
+        if (Ear.running) {
+            showMessage(status, "Остановите микрофон перед пробой голоса.", Main.SUB);
+            return;
+        }
+        if (pcVoice.isChecked() && spoken.isChecked()) {
+            preview.setEnabled(false);
+            showMessage(status, "Синтез на ПК может занять несколько секунд…", Main.SUB);
+            new Thread(() -> {
+                boolean played = false;
+                try { played = LiveSpeech.play(ui, prefs, "Сэр, я готов озвучивать ответы на ваши вопросы.", () -> cancelled); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                final boolean success = played;
+                ui.h.post(() -> {
+                    if (cancelled || !dialog.isShowing()) return;
+                    preview.setEnabled(true);
+                    showMessage(status, success ? "Проба завершена" :
+                        "Проверьте синхронизацию API и модуль Voice Tools в разделе «Голос» на ПК.",
+                        success ? Main.MINT : Main.ERROR);
+                });
+            }, "JarvisVoicePreview").start();
+            return;
+        }
+        if (sample != null) sample.shutdown();
+        preview.setEnabled(false);
+        sample = new android.speech.tts.TextToSpeech(ui, code -> ui.h.post(() -> {
+            if (sample == null || !dialog.isShowing()) return;
+            preview.setEnabled(true);
+            if (code != android.speech.tts.TextToSpeech.SUCCESS || !Ear.selectVoice(sample)
+                || sample.speak("Сэр, я готов озвучивать ответы на ваши вопросы.",
+                    android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "preview") != android.speech.tts.TextToSpeech.SUCCESS)
+                showMessage(status, "В настройках синтеза речи Android скачайте русский голос для работы без интернета.", Main.ERROR);
+        }));
+    }
+
+    void mask() {
+        ui.h.removeCallbacks(hide);
+        revealing = false;
+        key.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
+        reveal.setText("Показать ключ");
+        if (loaded) { loaded = false; displayKey(""); }
+    }
+
+    private void displayKey(String value) {
+        updatingKey = true;
+        try { key.setText(value); }
+        finally { updatingKey = false; }
+    }
+
+    private void toggleKey() {
+        if (revealing) { mask(); return; }
+        if (key.length() == 0) {
+            try {
+                Provider p = Provider.create(Provider.FORMATS[format.getSelectedItemPosition()],
+                    address.getText().toString(), model.getText().toString(),
+                    Provider.AUTH[auth.getSelectedItemPosition()], exact.isChecked());
+                String saved = vault.load(p);
+                if (saved.isEmpty()) throw new IllegalStateException();
+                displayKey(saved);
+                loaded = true;
+            } catch (Exception e) {
+                showMessage(keyIssue, "Для этого адреса нет доступного ключа.", Main.ERROR);
+                return;
+            }
+        }
+        revealing = true;
+        key.setTransformationMethod(null);
+        key.setSelection(key.length());
+        reveal.setText("Скрыть ключ");
+        ui.h.postDelayed(hide, 30000);
+    }
 
     private static final String[] FORMAT_LABELS = {"Chat Completions", "Responses", "Anthropic Messages",
         "Gemini generateContent"};
@@ -89,6 +168,8 @@ final class Intelligence {
     }
 
     void show() {
+        ui.editor = this;
+        originalStamp = vault.stamp();
         LinearLayout l = ui.inner();
         Provider current = null;
         try { current = vault.provider(); } catch (Exception ignored) { }
@@ -119,11 +200,25 @@ final class Intelligence {
         key.setSaveEnabled(false);
         key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         key.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_DONE);
+        reveal = ui.btn(keyGroup, "Показать ключ", v -> toggleKey());
         keyIssue = message(keyGroup);
         if (vault.has())
             ui.line(keyGroup, current == null
                 ? "Старый ключ доступен только с прежними настройками Keyruo."
-                : "При смене адреса, модели, формата или авторизации введите ключ заново.", 13, Main.SUB, 4);
+                : "Можно менять модель без повторного ввода ключа на том же API.", 13, Main.SUB, 4);
+
+        list = ui.btn(l, "Загрузить модели", v -> run(LIST));
+        ui.line(l, "GET /models покажет каталог провайдера. Проверка выбранной модели выполняется отдельно.", 13, Main.SUB, 5);
+        spoken = ui.toggle(l, "Озвучивать ответы ИИ", prefs.getBoolean(CloudPrefs.SPEAK, true));
+        pcVoice = ui.toggle(l, "Голос Джарвиса с ПК", prefs.getBoolean(LiveSpeech.USE_PC, false));
+        pcVoice.setEnabled(spoken.isChecked());
+        preview = ui.btn(l, "Проверить голос", v -> previewSpeech());
+        preview.setVisibility(spoken.isChecked() ? View.VISIBLE : View.GONE);
+        spoken.setOnCheckedChangeListener((v, on) -> {
+            pcVoice.setEnabled(on);
+            preview.setVisibility(on ? View.VISIBLE : View.GONE);
+        });
+        ui.line(l, "Быстрый вариант — офлайн-голос Android. С Voice Tools текст ответа передаётся на ваш ПК для синтеза. При недоступности ПК используется голос телефона.", 13, Main.SUB, 4);
 
         more = ui.btn(l, "Дополнительно", v -> expand(advanced.getVisibility() != View.VISIBLE));
         more.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -133,9 +228,6 @@ final class Intelligence {
             13, Main.SUB, 3);
         effortGroup = group(advanced);
         level = ui.choice(effortGroup, "Уровень мышления", LEVEL_LABELS, index(Brain.LEVELS, vault.effort()));
-        spoken = ui.toggle(advanced, "Читать ответы ИИ голосом Android",
-            prefs.getBoolean(CloudPrefs.SPEAK, false));
-        ui.line(advanced, "Для озвучки установите русский голос, работающий без интернета.", 13, Main.SUB, 4);
         expand(false);
 
         destination = ui.line(l, "", 13, Main.INK, 8);
@@ -147,7 +239,8 @@ final class Intelligence {
         save = ui.primary(l, "Сохранить", v -> run(SAVE));
         clear = ui.danger(l, "Удалить ключ", v -> new AlertDialog.Builder(ui)
             .setTitle("Удалить ключ?")
-            .setMessage("ИИ отключится. Адрес API и модель останутся на телефоне.")
+            .setMessage("ИИ отключится. Адрес API и модель останутся на телефоне."
+                + (vault.syncing() ? " При следующем обмене ключ удалится и на ПК." : ""))
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Удалить", (d, i) -> run(CLEAR)).show());
         clear.setVisibility(vault.has() ? View.VISIBLE : View.GONE);
@@ -165,7 +258,8 @@ final class Intelligence {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {}
             public void afterTextChanged(Editable s) {
-                if (s == key.getText()) clearMessages();
+                if (updatingKey) return;
+                if (s == key.getText()) { loaded = false; verified.clear(); clearMessages(); }
                 else updateFields();
             }
         };
@@ -175,7 +269,13 @@ final class Intelligence {
         updateFields();
         dialog = ui.dialog("Интеллект", l);
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        dialog.setOnDismissListener(d -> key.setText(""));
+        dialog.setOnDismissListener(d -> {
+            cancelled = true;
+            if (catalog != null) catalog.dismiss();
+            mask(); key.setText("");
+            if (ui.editor == this) ui.editor = null;
+            if (sample != null) { sample.stop(); sample.shutdown(); sample = null; }
+        });
     }
 
     private void updateFields() {
@@ -195,10 +295,16 @@ final class Intelligence {
         } catch (Brain.Failure ignored) {
             // Partial input is expected. Show the specific validation error on Test or Save.
         }
-        String scope = target == null ? null : target.scope;
-        // Do not carry a pasted but unsaved key over to another destination after a test.
-        if ((!needsKey || displayedScope != null && !displayedScope.equals(scope)) && key.length() > 0)
+        // No model in this fingerprint. A provider or authorization change
+        // clears even an unsaved key before another HTTP destination can use it.
+        String scope = type + "\n" + method + "\n" + address.getText().toString().trim() + "\n" + exact.isChecked();
+        if (displayedLevel != level.getSelectedItemPosition()) verified.clear();
+        displayedLevel = level.getSelectedItemPosition();
+        if (displayedScope != null && !displayedScope.equals(scope)) {
+            mask();
             key.setText("");
+            verified.clear();
+        }
         displayedScope = scope;
         key.setHint(vault.matches(target) ? "Ключ сохранён" : "Ключ без префикса");
         destination.setText(target == null ? "" : "Адрес запроса  ·  "
@@ -209,11 +315,12 @@ final class Intelligence {
 
     private void busy(boolean b) {
         for (View v : new View[] {test, save, clear, key, address, model, level, format, auth, exact,
-            enabled, spoken, more}) v.setEnabled(!b);
+            enabled, spoken, more, reveal, list, preview}) v.setEnabled(!b);
+        pcVoice.setEnabled(!b && spoken.isChecked());
         if (!b) updateFields();
     }
 
-    private static final int TEST = 1, SAVE = 2, CLEAR = 3;
+    private static final int TEST = 1, SAVE = 2, CLEAR = 3, LIST = 4;
 
     private void run(int mode) {
         clearMessages();
@@ -225,19 +332,20 @@ final class Intelligence {
         Provider provider = null;
         String addressText = address.getText().toString().trim(), modelText = model.getText().toString().trim();
         boolean blankProvider = addressText.isEmpty() && modelText.isEmpty();
-        if (mode != CLEAR && (!blankProvider || !input.isEmpty() || use || mode == TEST)) {
+        if (mode != CLEAR && (!blankProvider || !input.isEmpty() || use || mode == TEST || mode == LIST)) {
             if (addressText.isEmpty()) {
                 address.requestFocus();
                 showMessage(addressIssue, "Введите HTTPS-адрес провайдера.", Main.ERROR);
                 return;
             }
-            if (modelText.isEmpty()) {
+            if (mode != LIST && modelText.isEmpty()) {
                 model.requestFocus();
                 showMessage(modelIssue, "Введите ID модели из кабинета провайдера.", Main.ERROR);
                 return;
             }
             try {
-                provider = Provider.create(selectedFormat, addressText, modelText, selectedAuth, exactUrl);
+                provider = mode == LIST ? Provider.forList(selectedFormat, addressText, selectedAuth, exactUrl)
+                    : Provider.create(selectedFormat, addressText, modelText, selectedAuth, exactUrl);
             } catch (Brain.Failure e) {
                 // Some errors involve multiple fields, e.g. a format and URL mismatch.
                 showMessage(status, e.getMessage(), Main.ERROR);
@@ -250,7 +358,7 @@ final class Intelligence {
             showMessage(keyIssue, "Вставьте ключ без пробелов и префикса.", Main.ERROR);
             return;
         }
-        if (mode != CLEAR && !Provider.NONE.equals(selectedAuth) && (mode == TEST || use)
+        if (mode != CLEAR && !Provider.NONE.equals(selectedAuth) && (mode == TEST || mode == LIST || use)
             && authKey.isEmpty() && !vault.matches(provider)) {
             key.requestFocus();
             showMessage(keyIssue, vault.has() ? "Настройки изменились. Введите ключ заново."
@@ -260,7 +368,8 @@ final class Intelligence {
         final Provider chosen = provider;
         if (mode == SAVE && vault.has() && !vault.matches(chosen)) {
             new AlertDialog.Builder(ui)
-                .setMessage("Сохранить новые настройки и удалить прежний ключ с телефона?")
+                .setMessage("Сохранить новые настройки и удалить прежний ключ с телефона?"
+                    + (vault.syncing() ? " Изменение передастся и на ПК." : ""))
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Сохранить", (d, i) -> submit(mode, chosen, authKey, effort, use, read))
                 .show();
@@ -272,44 +381,64 @@ final class Intelligence {
     private void submit(int mode, Provider chosen, String authKey, String effort, boolean use, boolean read) {
         ui.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(key.getWindowToken(), 0);
         busy(true);
+        mask();
+        final boolean remoteSpeech = pcVoice.isChecked();
+        if (mode == LIST) list.setText("Загружаю…");
         if (mode == TEST) test.setText("Проверяю…");
-        showMessage(status, mode == TEST ? "Жду ответ провайдера…"
+        showMessage(status, mode == TEST || mode == LIST ? "Жду ответ провайдера…"
             : mode == CLEAR ? "Удаляю ключ…" : "Сохраняю…", Main.SUB);
         new Thread(() -> {
             String feedback;
             boolean ok = false;
+            List<String> ids = null;
             try {
-                if (mode == TEST) {
+                if (mode == LIST) {
+                    ids = Brain.models(chosen, authKey.isEmpty() ? vault.load(chosen) : authKey);
+                    feedback = "В каталоге моделей · " + ids.size();
+                } else if (mode == TEST) {
                     String supplied = authKey.isEmpty() ? vault.load(chosen) : authKey;
                     Brain.Result reply = Brain.request(chosen, supplied, effort,
                         "Скажи только «На связи».", Collections.emptyList(), false);
-                    feedback = "На связи  ·  " + reply.elapsedMs + " мс";
+                    feedback = "Модель проверена · " + reply.elapsedMs + " мс";
+                    if (read) feedback += " · Озвучка включится после сохранения.";
                 } else {
                     synchronized (CloudPrefs.class) {
+                        if (!originalStamp.equals(vault.stamp()))
+                            throw new Brain.Failure("Профиль изменился на ПК. Откройте настройки заново.");
                         if (mode == SAVE) {
                             vault.save(chosen, authKey, use, effort);
-                            prefs.edit().putBoolean(CloudPrefs.SPEAK, read).apply();
+                            prefs.edit().putBoolean(CloudPrefs.SPEAK, read).putBoolean(LiveSpeech.USE_PC, remoteSpeech).apply();
                             feedback = use ? "ИИ включён" : "Локальный режим";
                         } else {
                             vault.clear();
                             feedback = "Ключ удалён";
                         }
                         Ear.changed = true;
+                        ProfileSync.start(ui, ProfileSync.AUTO, msg -> {
+                            if (!ui.isDestroyed()) ui.screen.summaries();
+                        });
                     }
                 }
                 ok = true;
             } catch (Brain.Failure e) { feedback = e.getMessage(); }
             catch (java.io.IOException e) { feedback = "Не удалось завершить запрос. Проверьте подключение."; }
             catch (Exception e) { feedback = "Не удалось сохранить настройки. Проверьте поля и ключ."; }
+            final List<String> choices = ids;
             final String result = feedback;
             final boolean success = ok;
             ui.runOnUiThread(() -> {
                 if (ui.isDestroyed() || ui.isFinishing()) return;
-                if (success && mode != TEST) ui.screen.summaries();
+                if (success && mode != TEST && mode != LIST) ui.screen.summaries();
                 if (!dialog.isShowing()) return;
                 busy(false);
+                list.setText("Загрузить модели");
                 test.setText("Проверить подключение");
-                if (success && mode != TEST) {
+                if (mode == TEST) {
+                    if (success) verified.add(chosen.model);
+                    else verified.remove(chosen.model);
+                }
+                if (success && choices != null) { choose(choices); return; }
+                if (success && mode != TEST && mode != LIST) {
                     ui.toast(result);
                     dialog.dismiss();
                 } else {
@@ -317,5 +446,64 @@ final class Intelligence {
                 }
             });
         }, "JarvisSettings").start();
+    }
+
+    void choose(List<String> ids) {
+        LinearLayout box = ui.inner();
+        EditText filter = ui.field(box, "Поиск по ID", "");
+        filter.setHint("Часть названия");
+        CheckBox tested = ui.toggle(box, "Только проверенные в этом окне", false);
+        tested.setVisibility(verified.isEmpty() ? View.GONE : View.VISIBLE);
+        TextView count = ui.line(box, "", 13, Main.SUB, 6);
+        ListView rows = new ListView(ui);
+        box.addView(rows, -1, Math.min(ui.dp(330), ui.getResources().getDisplayMetrics().heightPixels / 3));
+        List<String> matches = new ArrayList<>();
+        Runnable render = () -> {
+            String query = filter.getText().toString().toLowerCase(Locale.ROOT).trim();
+            matches.clear();
+            List<String> names = new ArrayList<>();
+            for (String id : ids) if ((!tested.isChecked() || verified.contains(id))
+                && id.toLowerCase(Locale.ROOT).contains(query)) {
+                matches.add(id);
+                names.add((verified.contains(id) ? "✓  " : "") + id);
+            }
+            count.setText(names.isEmpty() ? "Ничего не найдено. Измените запрос." :
+                "Найдено · " + names.size() + (verified.isEmpty() ? "" : "     ✓ Проверены в этом окне"));
+            rows.setAdapter(new ArrayAdapter<String>(ui, android.R.layout.simple_list_item_1, names) {
+                public View getView(int index, View old, ViewGroup parent) {
+                    TextView t = (TextView)super.getView(index, old, parent);
+                    t.setTextColor(Main.INK);
+                    t.setTextSize(15);
+                    t.setSingleLine(false);
+                    return t;
+                }
+            });
+        };
+        render.run();
+        tested.setOnCheckedChangeListener((v, on) -> render.run());
+        filter.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence v, int a, int b, int c) {}
+            public void onTextChanged(CharSequence v, int a, int b, int c) {}
+            public void afterTextChanged(Editable v) { render.run(); }
+        });
+        AlertDialog picker = new AlertDialog.Builder(ui).setTitle("Модели провайдера").setView(box)
+            .setNegativeButton("Закрыть", null).create();
+        picker.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        picker.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        rows.setOnItemClickListener((p, v, i, id) -> {
+            String name = matches.get(i);
+            model.setText(name);
+            model.setSelection(name.length());
+            if (exact.isChecked() && Provider.GEMINI.equals(Provider.FORMATS[format.getSelectedItemPosition()])) {
+                String uri = address.getText().toString().replaceFirst("/models/[^/]+:generateContent", "/models/" + name + ":generateContent");
+                displayedScope = null; // same Gemini base, only the validated ID changed
+                address.setText(uri);
+            }
+            picker.dismiss();
+            showMessage(status, "Выбрана " + name + ". Нажмите «Проверить подключение».", Main.MINT);
+        });
+        picker.setOnDismissListener(d -> { if (catalog == picker) catalog = null; });
+        catalog = picker;
+        picker.show();
     }
 }

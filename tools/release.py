@@ -13,7 +13,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
-VOICE_TOOLS = ('README.md', 'design.json', 'fetch_models.py', 'make_voice.py', 'models.json',
+VOICE_TOOLS = ('README.md', 'public.wav', 'live_voice.py', 'design.json', 'fetch_models.py', 'make_voice.py', 'models.json',
                'phrases.json', 'requirements.txt')
 
 
@@ -23,7 +23,9 @@ def git(*args):
 
 def check_source(names):
     phrases = json.loads((ROOT / 'voice/phrases.json').read_text('utf-8'))
-    audio = {f'voice/default/{name}.wav' for name in phrases}
+    audio = {f'voice/default/{name}.wav' for name in phrases} | {'voice/public.wav'}
+    if digest(ROOT / 'voice/public.wav') != '7c2429430c9476447dc793709f3d58d02010b01926493885ecdc23ae513f4bfd':
+        raise ValueError('Unexpected live voice reference')
     if {name for name in names if name.lower().endswith('.wav')} != audio:
         raise ValueError('Unexpected or missing tracked audio')
     for name in names:
@@ -107,7 +109,12 @@ def main():
                 for asset in ('manifest.json','player.js','background.js'):
                     name = family.lower()+'.json' if asset=='manifest.json' else asset
                     ext.write(ROOT / 'browser' / name, f'Browser/{family}/{asset}')
-            ext.write(ROOT / 'docs/INSTALL.md','Browser/INSTALL.md')
+            guide = (ROOT / 'docs/INSTALL.md').read_bytes().replace(b'../SECURITY.md', b'SECURITY.md')
+            ext.writestr('Browser/INSTALL.md', guide)
+            ext.write(ROOT / 'docs/WAKE_ON_LAN.md', 'Browser/WAKE_ON_LAN.md')
+            ext.write(ROOT / 'docs/windows.png', 'Browser/windows.png')
+            ext.writestr('Browser/SECURITY.md',
+                         (ROOT / 'SECURITY.md').read_bytes().replace(b'docs/INSTALL.md', b'INSTALL.md'))
         if git('status', '--porcelain') or git('rev-parse', 'HEAD') != commit:
             raise ValueError('Repository changed while building')
         sums = ''.join(f'{digest(p)}  {p.name}\n' for p in sorted(folder.iterdir()))

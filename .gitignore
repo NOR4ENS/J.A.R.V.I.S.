@@ -27,6 +27,8 @@ private.*
 pair.bin
 devices.bin
 devices.bin.new
+provider.bin
+provider.bin.new
 browser.txt
 network.txt
 programs.txt
@@ -40,6 +42,7 @@ qr-*.png
 # Training data, private recordings, local models
 *.wav
 !voice/default/*.wav
+!voice/public.wav
 *.mp3
 *.ogg
 *.m4a

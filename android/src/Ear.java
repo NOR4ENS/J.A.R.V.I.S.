@@ -77,13 +77,23 @@ public class Ear extends Service {
                 .addAction(new Notification.Action.Builder(null, "Остановить", stop).build())
                 .build());
         running = true;
+        syncHandler.post(exchange);
         status = "Загрузка русского словаря…";
         worker = new Thread(this::runAudio, "JarvisAudio");
         worker.start();
         return START_NOT_STICKY;
     }
 
+    private final Handler syncHandler = new Handler(Looper.getMainLooper());
+    private final Runnable exchange = new Runnable() {
+        public void run() {
+            if (done) return;
+            if (p.contains("deviceToken")) ProfileSync.start(Ear.this, ProfileSync.AUTO, null);
+            syncHandler.postDelayed(this, 30000);
+        }
+    };
     public void onDestroy() {
+        syncHandler.removeCallbacks(exchange);
         done = true;
         if (worker != null)
             worker.interrupt();
@@ -150,6 +160,25 @@ public class Ear extends Service {
             sound(this, name, p.getBoolean("soft", false) ? .17f : 1f);
     }
 
+    static boolean selectVoice(TextToSpeech engine) {
+        try {
+            Set<android.speech.tts.Voice> voices = engine.getVoices();
+            if (voices == null) return false;
+            android.speech.tts.Voice selected = null;
+            for (android.speech.tts.Voice v : voices) {
+                if (v.isNetworkConnectionRequired() || !"ru".equals(v.getLocale().getLanguage())
+                    || (v.getFeatures() != null && v.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))) continue;
+                if (selected == null || v.getQuality() > selected.getQuality()
+                    || v.getQuality() == selected.getQuality() && v.getLatency() < selected.getLatency())
+                    selected = v;
+            }
+            if (selected == null || engine.setVoice(selected) != TextToSpeech.SUCCESS) return false;
+            engine.setPitch(.86f);
+            engine.setSpeechRate(.98f);
+            return true;
+        } catch (RuntimeException failure) { return false; }
+    }
+
     volatile TextToSpeech generatedVoice;
     volatile boolean generatedReady;
     volatile CountDownLatch spoken;
@@ -161,17 +190,7 @@ public class Ear extends Service {
                 TextToSpeech engine = generatedVoice;
                 if (done || engine == null || code != TextToSpeech.SUCCESS)
                     return;
-                Set<android.speech.tts.Voice> voices = engine.getVoices();
-                if (voices == null)
-                    return;
-                android.speech.tts.Voice selected = null;
-                for (android.speech.tts.Voice candidate : voices)
-                    if (!candidate.isNetworkConnectionRequired()
-                        && "ru".equals(candidate.getLocale().getLanguage())
-                        && (selected == null || candidate.getQuality() > selected.getQuality()))
-                        selected = candidate;
-                if (selected == null || engine.setVoice(selected) != TextToSpeech.SUCCESS)
-                    return;
+                if (!selectVoice(engine)) return;
                 engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     public void onStart(String id) {}
                     public void onDone(String id) {
@@ -188,11 +207,11 @@ public class Ear extends Service {
         });
     }
     void sayGenerated(String text) throws Exception {
-        if (done || !p.getBoolean(CloudPrefs.SPEAK, false) || text.isEmpty())
+        if (done || !p.getBoolean(CloudPrefs.SPEAK, true) || text.isEmpty())
             return;
         if (generatedVoice == null)
             initVoice();
-        for (int n = 0; n < 15 && !generatedReady && !done; n++) Thread.sleep(50);
+        for (int n = 0; n < 55 && !generatedReady && !done; n++) Thread.sleep(50);
         TextToSpeech engine = generatedVoice;
         if (!generatedReady || engine == null || done)
             return;
@@ -228,7 +247,7 @@ public class Ear extends Service {
         try {
             reply = Link.request(p.getString("ip", ""), key, action.wire());
         } catch (Exception e) {
-            last = "Нет ответа от Jarvis PC 0.4";
+            last = Link.explain(e);
             say("offline");
             return false;
         }
@@ -240,7 +259,7 @@ public class Ear extends Service {
                 return true;
             case "RESULTS":
                 last = "Открыл результаты YouTube. Для выбора видео подключите расширение.";
-                if (!p.getBoolean(CloudPrefs.SPEAK, false))
+                if (!p.getBoolean(CloudPrefs.SPEAK, true))
                     say("ok");
                 else
                     sayGenerated(last);
@@ -265,7 +284,7 @@ public class Ear extends Service {
                 last = "Действие сейчас недоступно на ПК";
                 break;
         }
-        if (p.getBoolean(CloudPrefs.SPEAK, false) && generatedReady)
+        if (p.getBoolean(CloudPrefs.SPEAK, true) && generatedReady)
             sayGenerated(last);
         else
             say("missing");
@@ -317,10 +336,18 @@ public class Ear extends Service {
             last = feedback + "\n" + delay;
             if (answer.say.isEmpty())
                 say("ok");
-            else if (p.getBoolean(CloudPrefs.SPEAK, false)) {
-                if (generatedReady)
-                    sayGenerated(answer.say);
-                else {
+            else if (p.getBoolean(CloudPrefs.SPEAK, true)) {
+                status = "Отвечаю…";
+                boolean remote = p.getBoolean(LiveSpeech.USE_PC, false);
+                if (remote) {
+                    status = "Синтезирую голос на ПК…";
+                    if (LiveSpeech.play(this, p, answer.say, () -> done || changed)) return true;
+                    if (done || changed) return true;
+                    last += "\nГолос ПК недоступен. Использую озвучку Android.";
+                    status = "Отвечаю…";
+                }
+                sayGenerated(answer.say);
+                if (!generatedReady) {
                     last += "\nДля озвучки нужен русский голос Android без подключения к сети.";
                     if (!answer.actions.isEmpty())
                         say("ok");
@@ -337,7 +364,7 @@ public class Ear extends Service {
         }
         if (!done && !changed) {
             last = result;
-            if (generatedReady && p.getBoolean(CloudPrefs.SPEAK, false))
+            if (generatedReady && p.getBoolean(CloudPrefs.SPEAK, true))
                 sayGenerated(result);
             else
                 say("no");
@@ -355,18 +382,19 @@ public class Ear extends Service {
             return;
         if (action == Commands.CHECK_PC) {
             status = "Проверяю связь с ПК…";
-            Link.Connection connection = Link.checkPC(p.getString("ip", ""), CloudPrefs.device(p));
+            Link.Report report = Link.diagnose(p.getString("ip", ""), CloudPrefs.device(p));
+            Link.Connection connection = report.state;
             if (connection == Link.Connection.UNPAIRED) {
                 last = "Сначала подключите ПК по QR-коду";
                 say("pair");
                 return;
             }
             if (connection != Link.Connection.ONLINE) {
-                last = "ПК не отвечает. Проверьте Wi-Fi и запустите Jarvis PC.";
+                last = report.detail;
                 say("offline");
                 return;
             }
-            last = "ПК на связи";
+            last = "ПК на связи · " + report.detail;
             if (custom.isEmpty())
                 say("online");
         } else if (action == 9) {
@@ -384,7 +412,7 @@ public class Ear extends Service {
             try {
                 reply = Link.request(p.getString("ip", ""), key, "OPEN:" + app);
             } catch (Exception e) {
-                last = "Нет ответа от Jarvis PC";
+                last = Link.explain(e);
                 say("offline");
                 return;
             }
@@ -580,7 +608,7 @@ public class Ear extends Service {
                     new Recognizer(model, 16000, new JSONArray(Arrays.asList(Commands.CONFIRM)).toString())) {
                 wake.setWords(true);
                 yes.setWords(true);
-                if (p.getBoolean(CloudPrefs.SPEAK, false))
+                if (p.getBoolean(CloudPrefs.SPEAK, true))
                     initVoice();
                 confirm = yes;
                 int size = AudioRecord.getMinBufferSize(16000, 16, 2);
@@ -610,7 +638,7 @@ public class Ear extends Service {
                             } catch (Exception err) {
                                 say("listen");
                             }
-                            if (p.getBoolean(CloudPrefs.SPEAK, false) && generatedVoice == null)
+                            if (p.getBoolean(CloudPrefs.SPEAK, true) && generatedVoice == null)
                                 initVoice();
                             ArrayDeque<String> recent = new ArrayDeque<>();
                             int missed = 0;

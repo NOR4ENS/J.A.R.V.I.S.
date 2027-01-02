@@ -119,6 +119,24 @@ public class FlowTest {
     void assertAllCommands() {
         for (String key: Commands.KEYS) assertNotNull("Missing "+key+" in "+labels(root),find(root,key));
     }
+    @Test public void busySyncReportsBackOnMainThread() throws Exception {
+        var field = ProfileSync.class.getDeclaredField("busy");
+        field.setAccessible(true);
+        var busy = (java.util.concurrent.atomic.AtomicBoolean) field.get(null);
+        assertTrue(busy.compareAndSet(false, true));
+        try {
+            var callback = new java.util.concurrent.atomic.AtomicReference<Thread>();
+            Thread worker = new Thread(() -> ProfileSync.start(a, ProfileSync.PULL,
+                message -> callback.set(Thread.currentThread())));
+            worker.start();
+            worker.join(2000);
+            assertFalse(worker.isAlive());
+            idle(100);
+            assertSame(Looper.getMainLooper().getThread(), callback.get());
+        } finally {
+            busy.set(false);
+        }
+    }
     @Test public void tabsQuietAndBack() {
         for (String name: List.of("Главная","Команды","ПК","Настройки")) assertNotNull(name,find(root,name));
         assertFalse(a.p.getBoolean("soft",false));
@@ -154,6 +172,58 @@ public class FlowTest {
         Ear.status = "Микрофон выключен";
         idle(600);
         assertNotNull(find(root,"Включить микрофон"));
+    }
+    @Test public void profileSyncRequiresPairingAndExplicitDirection() {
+        tap("Настройки");
+        tap("Синхронизация API");
+        View d = dialog();
+        assertNotNull(find(d,"Автообмен выключен"));
+        assertNull(find(d,"Синхронизировать сейчас"));
+        click(d,"Использовать настройки ПК");
+        assertNotNull(find(d,"Сначала подключите компьютер на вкладке «ПК»."));
+        click(d,"Отправить настройки телефона");
+        assertFalse(new CloudPrefs(a).syncing());
+        click(d,"Закрыть");
+    }
+    @Test public void modelPickerFindsPartialIdAndHidesSecret() {
+        tap("Настройки");
+        tap("Интеллект");
+        View d = dialog();
+        var fields = visible(d,EditText.class);
+        fields.get(0).setText("https://example.invalid/v1");
+        fields.get(2).setText("fixture");
+        click(d,"Показать ключ");
+        assertNull(fields.get(2).getTransformationMethod());
+        ctl.pause();
+        assertNotNull(fields.get(2).getTransformationMethod());
+        ctl.resume();
+        a.editor.choose(Arrays.asList("vendor/alpha", "vendor/beta", "other/gamma"));
+        idle(350);
+        View catalog = dialog();
+        EditText search = first(catalog,EditText.class);
+        ListView list = first(catalog,ListView.class);
+        assertEquals(3,list.getCount());
+        search.setText("MISSING");
+        assertEquals(0,list.getCount());
+        search.setText("EtA");
+        idle(300);
+        assertEquals(1,list.getCount());
+        assertTrue(list.performItemClick(list.getChildAt(0),0,0));
+        idle(300);
+        assertEquals("vendor/beta",fields.get(1).getText().toString());
+        assertEquals("fixture",fields.get(2).getText().toString());
+        click(d,"Закрыть");
+    }
+    @Test public void legacyPairCodeIsNotReused() {
+        a.p.edit().putString("key","1234567890ABCDEF1234").apply();
+        tap("ПК");
+        a.screen.computer(null);
+        assertNotNull(find(root,"Обновите привязку"));
+        assertNotNull(find(root,"Подключить по QR-коду"));
+        tap("Настроить связь с ПК");
+        var fields = visible(dialog(), EditText.class);
+        assertTrue(fields.get(3).getText().toString().isEmpty());
+        click(dialog(),"Закрыть");
     }
     @Test public void scannerNeedsPermissionAndCanCancel() {
         Shadows.shadowOf(a.getApplication()).denyPermissions("android.permission.CAMERA");
@@ -452,6 +522,12 @@ public class FlowTest {
         assertNotNull(find(d,"Введите API-ключ или выберите «Без ключа»."));
         fields.get(2).setText("test-only");
         fields.get(1).setText("model-changed");
+        assertEquals("test-only", fields.get(2).getText().toString());
+        click(d,"Показать ключ");
+        assertNull(fields.get(2).getTransformationMethod());
+        click(d,"Скрыть ключ");
+        assertNotNull(fields.get(2).getTransformationMethod());
+        fields.get(0).setText("https://other.invalid/v1");
         assertEquals(0,fields.get(2).length());
         Spinner format = first(d,Spinner.class);
         format.setSelection(3);

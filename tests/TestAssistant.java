@@ -84,6 +84,11 @@ public class TestAssistant {
             this.code = code;
             reply = response;
         }
+        Fixture(String url, int code, String response) throws Exception {
+            super(new URL(url));
+            this.code = code;
+            reply = response;
+        }
         JSONObject packet() throws Exception {
             return new JSONObject(sent.toString("UTF-8"));
         }
@@ -179,7 +184,7 @@ public class TestAssistant {
                     && restored.authSetting.equals(Provider.AUTO) && explicit.authSetting.equals(header),
                 format + " restored settings retain the key");
             Provider other = Provider.create(format, p.url, "voice-2", header);
-            check(!p.scope.equals(other.scope), format + " model change requires a new key");
+            check(p.credentialScope.equals(other.credentialScope), format + " model change keeps the same destination");
             check(!p.scope.equals(Provider.create(format, p.url, model, Provider.NONE).scope),
                 format + " changing authorization invalidates the key");
         }
@@ -461,7 +466,41 @@ public class TestAssistant {
         api();
         providerSettings();
         providers();
+        catalog();
         audio();
         System.out.println(checks + " checks passed, " + vectors.size() + " Java/C# vectors written");
+    }
+
+    static void catalog() throws Exception {
+        for (String format : Provider.FORMATS) {
+            boolean gemini = format.equals(Provider.GEMINI);
+            Provider p = Provider.forList(format,"https://example.org",Provider.AUTO,false);
+            String url = gemini ? "https://example.org/v1beta/models" : "https://example.org/v1/models";
+            check(url.equals(p.modelsUrl),"model path " + format);
+            Provider fromList = Provider.create(format, url + "/", "catalog", Provider.AUTO);
+            check(url.equals(fromList.modelsUrl) && fromList.endpoint.equals(p.endpoint), "pasted /models URL");
+            Fixture c = new Fixture(url,200,gemini
+                ? "{\"models\":[{\"name\":\"models/alpha\",\"supportedGenerationMethods\":[\"generateContent\"]},{\"name\":\"models/other\",\"supportedGenerationMethods\":[\"embedContent\"]}]}"
+                : "{\"data\":[{\"id\":\"alpha\"},{\"id\":\"alpha\"},{\"id\":\"bad id\"},{\"id\":3},null]}");
+            Set<String> ids = new TreeSet<>();
+            Brain.modelPage(c,p,"test-only",url,ids);
+            check(ids.equals(Collections.singleton("alpha")) && c.ended && c.getRequestMethod().equals("GET")
+                && !c.getInstanceFollowRedirects() && c.sent.size()==0, "catalog filtering");
+            check(Provider.BEARER.equals(p.auth) ? "Bearer test-only".equals(c.getRequestProperty("Authorization"))
+                : "test-only".equals(c.getRequestProperty(p.auth)), "catalog header");
+            Fixture bad = new Fixture("https://elsewhere.invalid/v1/models",200,"{}");
+            try { Brain.modelPage(bad,p,"test-only",bad.getURL().toString(),ids); throw new AssertionError(); }
+            catch (Brain.Failure e) { check(bad.ended && bad.getRequestProperty("Authorization")==null,"destination check"); }
+            for (int status : new int[]{302,401,403,404,429,502}) {
+                Fixture error = new Fixture(url,status,"test-only");
+                try { Brain.modelPage(error,p,"test-only",url,ids); throw new AssertionError(); }
+                catch (Brain.Failure e) { check(e.getMessage().contains("HTTP "+status)
+                    && !e.getMessage().contains("test-only"),"safe diagnostic"); }
+            }
+        }
+        Provider p = Provider.forList("responses","https://example.org/abc/responses?api-version=1","auto",true);
+        check(p.modelsUrl.equals("https://example.org/abc/models?api-version=1"),"catalog preserves API version");
+        check(Brain.network(new java.net.UnknownHostException("secret")).getMessage().startsWith("DNS"),"DNS");
+        check(Brain.network(new javax.net.ssl.SSLException("secret")).getMessage().startsWith("TLS"),"TLS");
     }
 }

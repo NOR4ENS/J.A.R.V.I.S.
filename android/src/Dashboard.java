@@ -29,7 +29,7 @@ final class Dashboard {
     private int selected = -1, pulseHeight;
     private Pulse pulse;
     private TextView mode, state, hint, mic, result, quietStatus, quickPc;
-    private TextView pcState, pcDetail, pair, confirm, rescan, programs, ai, voice;
+    private TextView pcState, pcDetail, pair, rescan, programs, ai, voice, sync;
     private LinearLayout quiet, commands, answer;
     private Switch soft;
     private TextView count, noResults;
@@ -494,7 +494,6 @@ final class Dashboard {
         leading(pcState, "pc", SKY, 24);
         pcDetail = ui.line(connection, "", 14, SUB, 0);
         ui.space(pcDetail, 10);
-        confirm = ui.primary(connection, "Подтвердить телефон", v -> ui.sync(null));
         pair = ui.primary(connection, "Подключить по QR-коду", v -> ui.scan());
         leading(pair, "qr", BG, 21);
         ui.space(pair, 16);
@@ -515,19 +514,20 @@ final class Dashboard {
         boolean online = status == Link.Connection.ONLINE;
         boolean unpaired = status == Link.Connection.UNPAIRED;
         boolean wake = !ui.p.getString("mac", "").isEmpty();
-        String summary = !linked ? legacy ? "Подтвердите" : wake ? "Wake-on-LAN" : "Не подключён"
+        String summary = !linked ? legacy ? "Нужен QR-код" : wake ? "Wake-on-LAN" : "Не подключён"
             : online ? "На связи" : unpaired ? "Нужен QR-код" : status == null ? "Проверяю…" : "Нет ответа";
         quickPc.setText(summary);
         quickPc.setTextColor(online ? MINT : linked && status != null ? ERROR : SUB);
-        pcState.setText(!linked ? legacy ? "Подтвердите телефон" : wake ? "Пробуждение по сети" : "ПК не подключён"
+        pcState.setText(!linked ? legacy ? "Обновите привязку" : wake ? "Пробуждение по сети" : "ПК не подключён"
             : online ? "ПК на связи" : unpaired ? "Нужна привязка" : status == null ? "Проверяю связь…" : "ПК не отвечает");
-        String details = !linked ? legacy ? "Адрес ПК  ·  " + ui.address() + "\nЗавершите привязку после обновления."
+        String details = !linked ? legacy ? "Адрес ПК  ·  " + ui.address() + "\nВ Jarvis PC покажите новый QR-код и отсканируйте его."
             : "Подключите телефон и ПК к одной сети. В Jarvis PC нажмите «Показать QR-код»."
             : "IP  ·  " + ui.address() + "\nКод телефона  ·  " + ui.p.getString("deviceId", "")
             + (unpaired ? "\nОтсканируйте код заново." : status == Link.Connection.NO_REPLY
                 ? "\nПроверьте Wi-Fi и запустите Jarvis PC." : "");
+        if (linked && status != null && !ui.pcReport.isEmpty())
+            details = "IP  ·  " + ui.address() + "   /   " + ui.p.getString("deviceId", "") + "\n" + ui.pcReport;
         pcDetail.setText(details);
-        confirm.setVisibility(legacy ? VISIBLE : GONE);
         pair.setText(linked && !unpaired ? "Проверить связь" : "Подключить по QR-коду");
         pair.setEnabled(!linked || status != null);
         pair.setAlpha(pair.isEnabled() ? 1f : .58f);
@@ -548,15 +548,16 @@ final class Dashboard {
         row(page, "play", SKY, "Послушать голос", "Воспроизвести приветствие", v -> ui.previewVoice());
         group(page, "Свободные запросы");
         ai = row(page, "spark", MINT, "Интеллект", "", v -> new Intelligence(ui, ui.p).show());
+        sync = row(page, "refresh", SKY, "Синхронизация API", "", v -> ui.syncOptions());
         TextView privacy = group(page, "Конфиденциальность");
         leading(privacy, "shield", MINT, 18);
-        ui.line(page, "Речь распознаётся на телефоне. Джарвис не сохраняет и не отправляет звук. "
+        ui.line(page, "Речь распознаётся на телефоне. Звук с микрофона не сохраняется и не отправляется. "
             + "Если включить ИИ, провайдер получит текст вопроса и контекст диалога.", 14, SUB, 8);
         ui.line(page, "Микрофон работает и в фоне. Остановить его можно из уведомления. "
             + "После перезагрузки включите его вручную. На MIUI разрешите работу без ограничений батареи.",
             14, SUB, 8);
         gap(page);
-        TextView version = ui.line(page, "J.A.R.V.I.S.   /   0.4.3", 12, SUB, 4);
+        TextView version = ui.line(page, "J.A.R.V.I.S.   /   0.5.0", 12, SUB, 4);
         version.setTypeface(Typeface.MONOSPACE);
         version.setGravity(Gravity.CENTER);
         ui.space(version, 16);
@@ -564,6 +565,10 @@ final class Dashboard {
 
     void summaries() {
         boolean enabled = cloud.enabled();
+        sync.setText(!cloud.syncing() ? "Передать настройки с ПК или телефона"
+            : ProfileSync.last.startsWith("Оба устройства") ? "Конфликт настроек · выберите версию"
+            : cloud.pending() ? "Есть несохранённые на ПК изменения"
+            : ProfileSync.last.isEmpty() ? "Автообмен включён" : ProfileSync.last);
         mode.setText(enabled ? "ИИ включён" : "Локально");
         ai.setText(enabled ? "ИИ включён · API и модель" : "ИИ выключен · API и модель");
         int threshold = ui.p.getInt("threshold", 65);

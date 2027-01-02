@@ -275,7 +275,7 @@ final class Brain {
             c.setUseCaches(false);
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             c.setRequestProperty("Accept", "application/json");
-            c.setRequestProperty("User-Agent", "JARVIS/0.4.3");
+            c.setRequestProperty("User-Agent", "JARVIS/0.5.0");
             authorize(c, provider.auth, key);
             if (Provider.ANTHROPIC.equals(provider.format))
                 c.setRequestProperty("anthropic-version", "2023-06-01");
@@ -286,20 +286,8 @@ final class Brain {
                 out.write(data);
             }
             int code = c.getResponseCode();
-            if (code >= 300 && code < 400)
-                throw new Failure("Провайдер перенаправляет запрос. Укажите конечный адрес API.");
-            if (code == 400 || code == 422)
-                throw new Failure("Проверьте формат API, модель и поддержку выбранного уровня мышления.");
-            if (code == 401 || code == 403)
-                throw new Failure("Проверьте API-ключ, способ авторизации и доступ к модели.");
-            if (code == 402)
-                throw new Failure("Проверьте баланс у провайдера.");
-            if (code == 404 || code == 405)
-                throw new Failure("Проверьте адрес API, формат и название модели.");
-            if (code == 429)
-                throw new Failure("Провайдер ограничил число запросов. Попробуйте позже.");
             if (code < 200 || code >= 300)
-                throw new Failure("Провайдер вернул HTTP " + code + ".");
+                throw http(c, code);
             try {
                 return parse(provider.format,
                     new JSONObject(new String(read(c.getInputStream(), 128 * 1024), StandardCharsets.UTF_8)),
@@ -307,18 +295,121 @@ final class Brain {
             } catch (JSONException e) {
                 throw new Failure("Не удалось разобрать ответ. Проверьте формат API и выбранную модель.");
             }
-        } catch (java.net.SocketTimeoutException e) {
-            throw new Failure("Провайдер не ответил вовремя.");
-        } catch (javax.net.ssl.SSLException e) {
-            throw new Failure("Не удалось подтвердить защищённое соединение с провайдером.");
-        } catch (java.net.UnknownHostException | java.net.ConnectException e) {
-            throw new Failure("Проверьте адрес API и подключение к сети.");
-        } catch (Failure e) {
-            throw e;
         } catch (IOException e) {
-            throw new Failure("Не удалось получить ответ от провайдера.");
+            throw network(e);
         } finally {
             c.disconnect();
         }
+    }
+
+    // Never display raw upstream text. Errors often echo headers, keys or prompts.
+    static Failure http(HttpsURLConnection c, int code) {
+        String hint;
+        switch (code) {
+            case 400: case 422: hint = "Проверьте формат, модель и уровень мышления."; break;
+            case 401: hint = "Ключ не принят. Проверьте ключ и тип авторизации."; break;
+            case 402: hint = "Проверьте баланс у провайдера."; break;
+            case 403: hint = "Нет доступа. Проверьте права ключа и доступ к модели."; break;
+            case 404: case 405: hint = "Метод или модель не найдены. Проверьте путь API."; break;
+            case 408: case 504: hint = "Сервер не дождался ответа модели. Повторите позже."; break;
+            case 429: hint = "Исчерпан лимит запросов или квота. Повторите позже."; break;
+            default: hint = code >= 300 && code < 400 ? "Перенаправление запрещено. Укажите конечный адрес."
+                : code >= 500 ? "Сбой на стороне провайдера. Повторите позже." : "Проверьте адрес и формат API.";
+        }
+        try {
+            InputStream in = c.getErrorStream();
+            if (in != null) {
+                JSONObject e = new JSONObject(new String(read(in, 16384), StandardCharsets.UTF_8)).optJSONObject("error");
+                if (e != null) {
+                    String reason = e.optString("code", e.optString("type"));
+                    if ("model_not_found".equals(reason)) hint = "Модель не найдена или недоступна для этого ключа.";
+                    if ("insufficient_quota".equals(reason)) hint = "Исчерпана квота. Проверьте тариф и баланс.";
+                    if ("invalid_api_key".equals(reason)) hint = "Провайдер отклонил API-ключ.";
+                    if ("unsupported_parameter".equals(reason)) hint = "Модель не поддерживает параметр. Выберите уровень по умолчанию.";
+                }
+            }
+        } catch (Exception ignored) { }
+        return new Failure("HTTP " + code + " · " + hint);
+    }
+
+    static Failure network(IOException e) {
+        if (e instanceof Failure) return (Failure)e;
+        if (e instanceof UnknownHostException) return new Failure("DNS · Не найден сервер. Проверьте адрес и интернет.");
+        if (e instanceof javax.net.ssl.SSLException)
+            return new Failure("TLS · Проверьте сертификат сервера и дату на телефоне.");
+        if (e instanceof SocketTimeoutException)
+            return new Failure("Тайм-аут · Сервер не ответил вовремя. Повторите запрос.");
+        if (e instanceof ConnectException) return new Failure("Соединение отклонено. Проверьте сервер и порт.");
+        if (e instanceof NoRouteToHostException) return new Failure("Нет маршрута к серверу. Проверьте сеть и VPN.");
+        return new Failure("Сетевой сбой · Не удалось прочитать ответ API.");
+    }
+
+    static List<String> models(Provider p, String key) throws Exception {
+        if (p.modelsUrl.isEmpty())
+            throw new Failure("Для нестандартного метода укажите базовый URL или введите модель вручную.");
+        Set<String> ids = new TreeSet<>();
+        String next = p.modelsUrl;
+        for (int page = 0; page < 10; page++) {
+            HttpsURLConnection c = (HttpsURLConnection)new URL(next).openConnection();
+            JSONObject data = modelPage(c, p, key, next, ids);
+            String cursor = "";
+            if (Provider.GEMINI.equals(p.format) && !data.isNull("nextPageToken"))
+                cursor = "pageToken=" + URLEncoder.encode(data.getString("nextPageToken"), "UTF-8");
+            if (Provider.ANTHROPIC.equals(p.format) && data.optBoolean("has_more") && !data.isNull("last_id"))
+                cursor = "after_id=" + URLEncoder.encode(data.getString("last_id"), "UTF-8");
+            if (ids.size() >= 3000 || cursor.isEmpty() || cursor.endsWith("=") || cursor.length() > 2048) break;
+            String url = p.modelsUrl + (p.modelsUrl.contains("?") ? "&" : "?") + cursor;
+            if (url.equals(next)) break;
+            next = url;
+        }
+        if (ids.isEmpty()) throw new Failure("GET /models · Нет доступных текстовых моделей. Введите ID вручную.");
+        return new ArrayList<>(ids);
+    }
+
+    static JSONObject modelPage(HttpsURLConnection c, Provider p, String key, String url, Set<String> ids)
+        throws Failure {
+        try {
+            if (!url.equals(c.getURL().toExternalForm()) || p.modelsUrl.isEmpty()
+                || !(url.equals(p.modelsUrl) || url.startsWith(p.modelsUrl + (p.modelsUrl.contains("?") ? "&" : "?"))))
+                throw new Failure("Адрес каталога не совпадает с провайдером.");
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(14000);
+            c.setRequestMethod("GET");
+            c.setUseCaches(false);
+            c.setRequestProperty("Accept", "application/json");
+            c.setRequestProperty("User-Agent", "JARVIS/0.5.0");
+            authorize(c, p.auth, key);
+            if (Provider.ANTHROPIC.equals(p.format)) c.setRequestProperty("anthropic-version", "2023-06-01");
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) throw http(c, code);
+            JSONObject data = new JSONObject(new String(read(c.getInputStream(), 2 * 1024 * 1024), StandardCharsets.UTF_8));
+            JSONArray entries = data.optJSONArray("data");
+            if (entries == null) entries = data.getJSONArray("models");
+            for (int i = 0; i < entries.length() && ids.size() < 3000; i++) {
+                JSONObject item = entries.optJSONObject(i);
+                Object value = entries.opt(i);
+                if (item != null) {
+                    value = item.has("id") ? item.opt("id") : item.opt("name");
+                    JSONArray methods = item.optJSONArray("supportedGenerationMethods");
+                    if (methods != null) {
+                        boolean chat = false;
+                        for (int j = 0; j < methods.length(); j++)
+                            if ("generateContent".equals(methods.optString(j))) chat = true;
+                        if (!chat) continue;
+                    }
+                }
+                if (!(value instanceof String)) continue;
+                String id = (String)value;
+                if (Provider.GEMINI.equals(p.format)) id = id.replaceFirst("^models/", "");
+                if (id.matches("[!-~]{1,256}") && (!Provider.GEMINI.equals(p.format)
+                    || id.matches("[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}"))) ids.add(id);
+            }
+            return data;
+        } catch (JSONException e) {
+            throw new Failure("GET /models · Сервер не вернул список моделей. Введите ID вручную.");
+        } catch (IOException e) {
+            throw new Failure("GET /models · " + network(e).getMessage());
+        } finally { c.disconnect(); }
     }
 }

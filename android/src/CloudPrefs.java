@@ -8,6 +8,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.GeneralSecurityException;
 import java.util.Base64;
+import java.util.UUID;
+import java.util.Arrays;
+import org.json.JSONObject;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -67,7 +70,11 @@ final class CloudPrefs {
             // A pre-0.4.2 key has no scope. Only an explicitly re-entered old profile may use it.
             if (!data.contains(SCOPE))
                 return !data.contains(FORMAT) && provider.scope.equals(Provider.defaults().scope);
-            return provider.scope.equals(data.getString(SCOPE, ""));
+            try {
+                Provider saved = provider();
+                return saved != null && saved.scope.equals(data.getString(SCOPE, ""))
+                    && saved.credentialScope.equals(provider.credentialScope);
+            } catch (Brain.Failure invalid) { return false; }
         }
     }
 
@@ -82,7 +89,7 @@ final class CloudPrefs {
             cipher.init(Cipher.DECRYPT_MODE, key(ALIAS, false),
                 new GCMParameterSpec(128, Base64.getDecoder().decode(fields[0])));
             if (data.contains(SCOPE))
-                cipher.updateAAD(provider.scope.getBytes(StandardCharsets.UTF_8));
+                cipher.updateAAD(data.getString(SCOPE, "").getBytes(StandardCharsets.UTF_8));
             return new String(cipher.doFinal(Base64.getDecoder().decode(fields[1])), StandardCharsets.UTF_8);
         }
     }
@@ -96,11 +103,46 @@ final class CloudPrefs {
             + enc.encodeToString(cipher.doFinal(value.getBytes(StandardCharsets.UTF_8)));
     }
 
+    private static final String STAMP = "change", REV = "pcRevision", BINDING = "pcBinding", DIRTY = "pending";
+    String stamp() { return data.getString(STAMP, ""); }
+    boolean syncing() { return data.contains(BINDING); }
+    boolean pending() { return data.getBoolean(DIRTY, false); }
+    String revision() { return data.getString(REV, ""); }
+    String binding() { return data.getString(BINDING, ""); }
+    void disconnect() {
+        synchronized (CloudPrefs.class) {
+            data.edit().remove(REV).remove(BINDING).remove(DIRTY).apply();
+        }
+    }
+    private SharedPreferences.Editor edit() {
+        return data.edit().putString(STAMP, UUID.randomUUID().toString().replace("-", ""))
+            .putBoolean(DIRTY, syncing());
+    }
     void save(Provider provider, String input, boolean enabled, String effort) throws Exception {
+        write(provider, input, enabled, effort, null, null);
+    }
+    private boolean unchanged(Provider target, String input, boolean active, String level) {
+        if (target == null) return !data.contains(FORMAT) && !has();
+        if (active != enabled() || !level.equals(effort())) return false;
+        try {
+            Provider saved = provider();
+            // scope includes the effective auth header. Also preserve the user's auto/manual choice.
+            if (saved == null || !saved.scope.equals(target.scope)
+                || !saved.authSetting.equals(target.authSetting)) return false;
+            if (!has()) return input.isEmpty();
+            return input.isEmpty() ? matches(target) : input.equals(load(target));
+        } catch (Exception unreadable) {
+            // A replacement profile must still be able to repair an unreadable record.
+            return false;
+        }
+    }
+    private void write(Provider provider, String input, boolean enabled, String effort,
+        String binding, String revision) throws Exception {
         // The dialog and the microphone service own separate CloudPrefs objects.
         // Commit the profile, activation flag and sealed credential in one transaction.
         synchronized (CloudPrefs.class) {
-            SharedPreferences.Editor next = data.edit().putBoolean(ENABLED, enabled).putString(EFFORT, effort);
+            SharedPreferences.Editor next = edit().putBoolean(ENABLED, enabled).putString(EFFORT, effort);
+            if (binding != null) next.putString(BINDING, binding).putString(REV, revision).putBoolean(DIRTY, false);
             if (provider == null) {
                 if (enabled || !input.isEmpty())
                     throw new Brain.Failure("Введите адрес API и модель.");
@@ -112,10 +154,13 @@ final class CloudPrefs {
             }
             String value = "";
             if (provider != null && !Provider.NONE.equals(provider.auth)) {
-                value = input.isEmpty() ? load(provider) : input;
+                value = binding == null && input.isEmpty() ? load(provider) : input;
                 if ((enabled || !value.isEmpty()) && !Brain.validKey(value))
                     throw new Brain.Failure("Введите ключ для выбранного провайдера и модели.");
             }
+            // Local speech options are saved separately. Keep the current stamp and any
+            // pending edit when they are the only thing the user changed.
+            if (binding == null && unchanged(provider, input, enabled, effort)) return;
             if (value.isEmpty())
                 next.remove(SEALED).remove(SCOPE);
             else
@@ -127,13 +172,37 @@ final class CloudPrefs {
 
     void clear() throws Exception {
         synchronized (CloudPrefs.class) {
-            if (!data.edit().remove(SEALED).remove(SCOPE).putBoolean(ENABLED, false).commit())
+            if (!edit().remove(SEALED).remove(SCOPE).putBoolean(ENABLED, false).commit())
                 throw new GeneralSecurityException("Could not remove credential");
             KeyStore store = KeyStore.getInstance("AndroidKeyStore");
             store.load(null);
             if (store.containsAlias(ALIAS))
                 store.deleteEntry(ALIAS);
         }
+    }
+
+    JSONObject exportProfile() throws Exception {
+        Provider p = provider();
+        if (p == null) return null;
+        return new JSONObject().put("format", p.format).put("auth", p.authSetting).put("url", p.url)
+            .put("model", p.model).put("exact", p.exact).put("enabled", enabled())
+            .put("effort", effort()).put("key", load(p));
+    }
+    void importProfile(JSONObject p, String binding, String revision) throws Exception {
+        synchronized (CloudPrefs.class) {
+            if (p == null) write(null, "", false, "default", binding, revision);
+            else {
+                Provider target = Provider.create(p.getString("format"), p.getString("url"),
+                    p.getString("model"), p.getString("auth"), p.getBoolean("exact"));
+                String level = p.getString("effort");
+                if (!Arrays.asList(Brain.LEVELS).contains(level)) throw new GeneralSecurityException();
+                write(target, p.getString("key"), p.getBoolean("enabled"), level, binding, revision);
+            }
+        }
+    }
+    void acknowledge(String binding, String revision) throws Exception {
+        if (!data.edit().putString(BINDING, binding).putString(REV, revision).putBoolean(DIRTY, false).commit())
+            throw new GeneralSecurityException();
     }
 
     private static final String DEVICE = "Jarvis.Device.v1";

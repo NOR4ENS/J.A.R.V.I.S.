@@ -44,7 +44,7 @@ def windows(temp, test=False):
     options = ['/main:TestPC', TEST / 'TestPC.cs'] if test else ['/target:winexe']
     icon = ROOT / 'windows/Jarvis.ico'
     notice = ROOT / 'licenses/QRCoder-MIT.txt'
-    run(csc, '/nologo', '/codepage:65001', '/r:System.Security.dll', '/r:System.Web.Extensions.dll', '/r:Microsoft.CSharp.dll', f'/r:{qr}',
+    run(csc, '/nologo', '/codepage:65001', '/r:System.Management.dll', '/r:System.Security.dll', '/r:System.Web.Extensions.dll', '/r:Microsoft.CSharp.dll', f'/r:{qr}',
         '/optimize+', f'/win32icon:{icon}', f'/resource:{icon},Jarvis.ico',
         f'/resource:{qr},QRCoder.dll', f'/resource:{notice},QRCoder-MIT.txt',
         f'/out:{exe}', *options, *sorted((ROOT / 'windows').glob('*.cs')))
@@ -61,7 +61,7 @@ def tests(temp):
     zxing = fetch('zxing.jar')
     cp = f"{zxing};{fetch('android-json.jar')}"
     run(java / 'javac.exe', '-encoding', 'UTF-8', '-cp', cp, '-d', temp, SRC / 'Brain.java', SRC / 'Provider.java',
-        SRC / 'Link.java', SRC / 'Commands.java', SRC / 'Router.java', SRC / 'SpeechMatch.java', SRC / 'PcAction.java', *sorted(TEST.glob('*.java')))
+        SRC / 'Link.java', SRC / 'Commands.java', SRC / 'Router.java', SRC / 'SpeechMatch.java', SRC / 'PcAction.java', *sorted(TEST.glob('Test*.java')))
 
     def invoke(cls, *args):
         run(java / 'java.exe', '-Dfile.encoding=UTF-8', '-cp', f'{temp};{cp}', 'local.jarvis.app.' + cls,

@@ -38,11 +38,13 @@ class Loopback {
         Capture(ui, "pc-preview");
         show.PerformClick();
         Capture(ui, "pc-open");
+        string firstInvite = Read<string>(ui, "key");
         show.PerformClick();
         Capture(ui, "pc-hidden");
         if (Read<int>(ui, "reveal") != 0)
             throw new Exception("not covered");
         show.PerformClick();
+        if (firstInvite == Read<string>(ui, "key")) throw new Exception("reused invitation");
         typeof(JarvisPC)
             .GetField("hideAt", BindingFlags.Instance | BindingFlags.NonPublic)
             .SetValue(ui, DateTime.UtcNow.AddSeconds(-1));
@@ -78,6 +80,57 @@ class Loopback {
         ui.ShowPanel();
         if (!ui.Visible || ui.WindowState != FormWindowState.Normal)
             throw new Exception("restore failed: visible=" + ui.Visible + ", state=" + ui.WindowState);
+        Button[] pages = Read<JarvisButton[]>(ui, "nav");
+        pages[1].PerformClick();
+        Application.DoEvents();
+        Read<TextBox>(ui,"apiAddress").Text = "https://example.org/v1";
+        Read<ComboBox>(ui, "apiModel").Text = "demo-chat";
+        Capture(ui, "pc-ai");
+        var ledger = Read<System.Collections.Generic.HashSet<string>>(ui, "verified");
+        ledger.Add("other/beta");
+        bool filtered = false;
+        ui.BeginInvoke(new Action(() => {
+            var dialog = ui.OwnedForms[0];
+            try {
+                var controls = new System.Collections.Generic.List<Control>();
+                foreach (Control c in dialog.Controls) {
+                    controls.Add(c);
+                    foreach (Control child in c.Controls) controls.Add(child);
+                }
+                var query = (TextBox)controls.Find(c => c is TextBox);
+                var list = (ListBox)controls.Find(c => c is ListBox);
+                var tested = (CheckBox)controls.Find(c => c is CheckBox);
+                query.Text = "EtA";
+                if (list.Items.Count != 2) return;
+                tested.Checked = true;
+                filtered = list.Items.Count == 1 && list.Items[0].ToString().Contains("✓");
+                ((Button)dialog.AcceptButton).PerformClick();
+            } finally { if (dialog.Visible) dialog.Close(); }
+        }));
+        typeof(JarvisPC).GetMethod("PickModel", BindingFlags.NonPublic | BindingFlags.Instance)
+            .Invoke(ui, new object[] {new string[] {"demo/alpha", "demo/beta", "other/beta"}});
+        if (!filtered || Read<ComboBox>(ui, "apiModel").Text != "other/beta") throw new Exception("model picker");
+        Read<TextBox>(ui,"apiKey").Text = "secret-fixture";
+        if (ledger.Count != 0) throw new Exception("stale verification");
+        Read<ComboBox>(ui,"apiModel").Text = "demo";
+        Read<Button>(ui,"revealApi").PerformClick();
+        if (Read<TextBox>(ui,"apiKey").UseSystemPasswordChar) throw new Exception("key not shown");
+        typeof(JarvisPC).GetField("maskAt", BindingFlags.Instance | BindingFlags.NonPublic)
+            .SetValue(ui, DateTime.UtcNow.AddSeconds(-1));
+        typeof(System.Windows.Forms.Timer).GetMethod("OnTick", BindingFlags.Instance | BindingFlags.NonPublic)
+            .Invoke(clock, new object[] { EventArgs.Empty });
+        if (!Read<TextBox>(ui,"apiKey").UseSystemPasswordChar) throw new Exception("key timeout failed");
+        Read<Button>(ui,"revealApi").PerformClick();
+        pages[2].PerformClick();
+        if (!Read<TextBox>(ui,"apiKey").UseSystemPasswordChar) throw new Exception("key not masked");
+        Capture(ui, "pc-system");
+        pages[1].PerformClick();
+        Read<TextBox>(ui,"apiAddress").Text = "https://another.example.org";
+        if (Read<TextBox>(ui,"apiKey").Text.Length != 0) throw new Exception("leaked draft");
+        Read<Button>(ui,"reload").PerformClick();
+        pages[3].PerformClick();
+        Capture(ui, "pc-voice");
+        pages[0].PerformClick();
         Read<Button>(ui, "toTray").PerformClick();
         if (ui.Visible)
             throw new Exception("tray button failed");
@@ -113,7 +166,47 @@ class Loopback {
                             ui.Quit();
                             return;
                         }
-                        if (arg == "approve" || arg == "deny") {
+                        if (arg == "voice") {
+                            Read<ProfileSync>(ui, "profiles").Voice.Start();
+                            Console.WriteLine("voice");
+                        } else if (arg == "show") {
+                            ui.ShowPanel();
+                            Read<Button>(ui,"showCode").PerformClick();
+                            Console.WriteLine(Read<string>(ui,"key"));
+                        } else if (arg == "hide") {
+                            ui.HidePanel();
+                            Console.WriteLine("hidden");
+                        } else if (arg == "share") {
+                            var store = Read<ProfileSync>(ui, "profiles");
+                            store.Save(new ApiProfile { url = "https://example.org/v1", key = "secret-fixture", model = "model-pc", enabled = true },
+                                phones.Devices[0].Id, store.Revision);
+                            Console.WriteLine("shared");
+                        } else if (arg == "resave") {
+                            var store = Read<ProfileSync>(ui, "profiles");
+                            string revision = store.Revision, phone = store.Phone;
+                            // Confirming an old delete dialog must never erase a newer edit.
+                            try {
+                                store.Save(null, phone, "0");
+                                throw new Exception("stale delete allowed");
+                            } catch (InvalidDataException) {
+                                if (store.Revision != revision || store.Profile == null)
+                                    throw new Exception("lost newer profile");
+                            }
+                            store.Save(store.Profile, phone, revision);
+                            if (revision != store.Revision) throw new Exception("no-op changed revision");
+                            store.Save(store.Profile, "", revision);
+                            if (store.Phone != "" || revision != store.Revision) throw new Exception("unshare changed profile");
+                            store.Save(store.Profile, phone, revision);
+                            Console.WriteLine(revision == store.Revision && phone == store.Phone ? "unchanged" : "changed");
+                        } else if (arg == "empty") {
+                            var store = Read<ProfileSync>(ui, "profiles");
+                            store.Save(null, store.Phone, store.Revision);
+                            Console.WriteLine("empty");
+                        } else if (arg == "profile") {
+                            var store = Read<ProfileSync>(ui, "profiles");
+                            Console.WriteLine(store.Profile == null ? "empty" :
+                                store.Profile.model + " " + (store.Profile.key == "secret-fixture"));
+                        } else if (arg == "approve" || arg == "deny") {
                             if (phones.Pending == null || !ui.Visible)
                                 throw new Exception("missing request");
                             Capture(ui, "pc-pending");
@@ -145,7 +238,7 @@ class Loopback {
             });
             commands.IsBackground = true;
             commands.Start();
-            var limit = new System.Windows.Forms.Timer { Interval = 45000 };
+            var limit = new System.Windows.Forms.Timer { Interval = 240000 };
             limit.Tick += (s, e) => ui.Quit();
             limit.Start();
             Application.Run();

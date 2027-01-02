@@ -12,7 +12,7 @@ final class Provider {
                         GOOGLE_KEY = "x-goog-api-key", NONE = "none";
     static final String[] FORMATS = {CHAT, RESPONSES, ANTHROPIC, GEMINI};
     static final String[] AUTH = {AUTO, BEARER, X_API_KEY, API_KEY, GOOGLE_KEY, NONE};
-    final String format, url, model, authSetting, auth, endpoint, scope;
+    final String format, url, model, authSetting, auth, endpoint, scope, credentialScope, modelsUrl;
     final boolean exact;
 
     private Provider(String format, String url, String model, String auth, boolean exact, String endpoint) {
@@ -23,7 +23,14 @@ final class Provider {
         this.auth = AUTO.equals(auth) ? automaticAuth(format) : auth;
         this.exact = exact;
         this.endpoint = endpoint;
-        // Changing any of these fields requires an explicit key for the new configuration.
+        // Keep the v0.4.x AAD for existing encrypted records. Reuse only within
+        // the same provider, method, authorization and path, including API version.
+        String path = endpoint.split("[?]", 2)[0];
+        String suffix = endpoint.substring(path.length());
+        String base = path.replaceFirst("/(chat/completions|responses|messages|models/[^/]+:generateContent)$", "");
+        this.modelsUrl = path.equals(base) ? "" : base + "/models" + suffix;
+        this.credentialScope = format + "\n" + this.auth + "\n"
+            + (GEMINI.equals(format) ? base + suffix : endpoint) + "\n" + exact;
         this.scope = format + "\n" + this.auth + "\n" + url + "\n" + model + "\n" + exact;
     }
 
@@ -38,6 +45,16 @@ final class Provider {
 
     static Provider create(String format, String url, String model, String auth) throws Brain.Failure {
         return create(format, url, model, auth, false);
+    }
+
+    static Provider forList(String format, String address, String auth, boolean exact) throws Brain.Failure {
+        String id = "catalog";
+        if (GEMINI.equals(format) && exact && address != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "/models/([A-Za-z0-9_.-]+):generateContent(?:[?].*)?$").matcher(address.trim());
+            if (m.find()) id = m.group(1);
+        }
+        return create(format, address, id, auth, exact);
     }
 
     static String automaticAuth(String format) {
@@ -105,6 +122,7 @@ final class Provider {
         } else {
             String operation = CHAT.equals(format) ? "/chat/completions"
                 : RESPONSES.equals(format) ? "/responses" : "/messages";
+            if (!exact && path.endsWith("/models")) path = path.substring(0, path.length() - 7);
             if (!exact && !path.endsWith(operation)) {
                 if (path.matches(".*/(chat/completions|responses|messages|[^/]+:generateContent)"))
                     throw new Brain.Failure("Формат API не соответствует адресу запроса.");

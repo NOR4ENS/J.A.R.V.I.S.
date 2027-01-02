@@ -96,6 +96,79 @@ public class Main extends Activity {
         Toast.makeText(this, s, Toast.LENGTH_LONG).show();
     }
 
+    String pcReport = "";
+    Intelligence editor;
+    final Runnable syncTick = new Runnable() {
+        public void run() {
+            if (!visible) return;
+            if (linked() && !connecting && editor == null) ProfileSync.start(Main.this, ProfileSync.AUTO, null);
+            screen.summaries();
+            h.postDelayed(this, 8000);
+        }
+    };
+
+    void syncOptions() {
+        CloudPrefs vault = new CloudPrefs(this);
+        LinearLayout l = inner();
+        line(l, "В Jarvis PC откройте «Интеллект», выберите этот телефон и сохраните настройки. "
+            + "Профиль включает адрес, модель, ключ, уровень мышления и переключатель ИИ.", 14, SUB, 4);
+        TextView state = line(l, vault.syncing() ? "Автообмен включён" : "Автообмен выключен", 16, MINT, 8);
+        TextView info = line(l, ProfileSync.last, 14, INK, 3);
+        line(l, "Выберите, какие сохранённые настройки оставить. Затем изменения будут передаваться в обе стороны, "
+            + "пока открыто приложение или включён микрофон. Голос выбирается на этом телефоне.", 14, SUB, 4);
+        AlertDialog d = dialog("Синхронизация API", l);
+        TextView pull = primary(l, "Использовать настройки ПК", null);
+        TextView push = btn(l, "Отправить настройки телефона", null);
+        TextView now = btn(l, "Синхронизировать сейчас", null);
+        TextView stop = danger(l, "Отключить синхронизацию", v -> {
+            ProfileSync.stop(this);
+            screen.summaries();
+            d.dismiss();
+            toast("Обмен отключён. Сохранённые копии остались на устройствах.");
+        });
+        now.setVisibility(vault.syncing() ? View.VISIBLE : View.GONE);
+        stop.setVisibility(now.getVisibility());
+        class Exchange {
+            void run(int mode, ProfileSync.Deletion confirmed) {
+                info.setText("Жду Jarvis PC…");
+                pull.setEnabled(false); push.setEnabled(false); now.setEnabled(false);
+                ProfileSync.start(Main.this, mode, confirmed, (message, deletion) -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    screen.summaries();
+                    if (!d.isShowing()) return;
+                    state.setText(vault.syncing() ? "Автообмен включён" : "Автообмен выключен");
+                    info.setText(message);
+                    info.setTextColor(message.startsWith("Синхронизировано") ? MINT : ERROR);
+                    pull.setEnabled(true); push.setEnabled(true); now.setEnabled(true);
+                    now.setVisibility(vault.syncing() ? View.VISIBLE : View.GONE);
+                    stop.setVisibility(now.getVisibility());
+                    if (deletion != null)
+                        new AlertDialog.Builder(Main.this)
+                            .setTitle("Удалить профиль ИИ?")
+                            .setMessage(deletion.getMessage() + " ИИ будет отключён на обоих устройствах.")
+                            .setNegativeButton("Отмена", null)
+                            .setPositiveButton("Удалить", (dialog, i) -> run(mode, deletion)).show();
+                });
+            }
+        }
+        Exchange exchange = new Exchange();
+        View.OnClickListener confirm = v -> {
+            if (!linked()) { info.setText("Сначала подключите компьютер на вкладке «ПК»."); return; }
+            boolean receive = v == pull;
+            new AlertDialog.Builder(this)
+                .setTitle(receive ? "Заменить профиль на телефоне?" : "Заменить профиль на ПК?")
+                .setMessage((receive ? "Получить настройки ИИ и ключ с ПК " : "Передать сохранённый профиль и API-ключ на ПК ")
+                    + address() + " и включить автоматический обмен? Устройство сможет читать ключ и менять провайдера. "
+                    + "При включённом ИИ вопросы будут отправляться выбранному провайдеру.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Разрешить", (dialog, i) -> exchange.run(receive ? ProfileSync.PULL : ProfileSync.PUSH, null))
+                .show();
+        };
+        pull.setOnClickListener(confirm);
+        push.setOnClickListener(confirm);
+        now.setOnClickListener(v -> exchange.run(ProfileSync.AUTO, null));
+    }
+
     final Runnable tick = new Runnable() {
         public void run() {
             screen.update();
@@ -108,11 +181,14 @@ public class Main extends Activity {
         visible = true;
         screen.resume();
         tick.run();
+        syncTick.run();
         checkPC.run();
     }
 
     public void onPause() {
         visible = false;
+        if (editor != null) editor.mask();
+        h.removeCallbacks(syncTick);
         h.removeCallbacks(checkPC);
         h.removeCallbacks(tick);
         super.onPause();
@@ -401,13 +477,14 @@ public class Main extends Activity {
             final String ip = address();
             int id = operation;
             new Thread(() -> {
-                Link.Connection connection = Link.checkPC(ip, CloudPrefs.device(p));
+                Link.Report report = Link.diagnose(ip, CloudPrefs.device(p));
                 runOnUiThread(() -> {
                     if (id != operation) return;
                     checking = false;
                     if (!visible || connecting || !linked())
                         return;
-                    screen.computer(connection);
+                    pcReport = report.detail;
+                    screen.computer(report.state);
                     h.removeCallbacks(this);
                     h.postDelayed(this, 30000);
                 });
@@ -432,7 +509,7 @@ public class Main extends Activity {
     void sync(String[] qr) {
         if (connecting)
             return;
-        String ip = qr == null ? address() : qr[1], master = qr == null ? p.getString("key", "") : qr[4];
+        String ip = qr == null ? address() : qr[1], master = qr == null ? "" : qr[4];
         if (master.length() != 20 && !linked()) {
             toast("Сначала подключите Jarvis PC");
             return;
@@ -523,6 +600,7 @@ public class Main extends Activity {
                 runOnUiThread(() -> {
                     if (id != operation || isDestroyed() || isFinishing())
                         return;
+                    if (!phoneId.equals(p.getString("deviceId", ""))) ProfileSync.stop(this);
                     SharedPreferences.Editor ed = p.edit()
                                                       .putString("ip", ip)
                                                       .putString("deviceToken", encoded)
@@ -544,12 +622,13 @@ public class Main extends Activity {
             } catch (Exception e) {
                 String error = e instanceof PairError
                     ? e.getMessage()
-                    : "Нет подтверждения. Проверьте Wi-Fi, часы и версию 0.4 на ПК. Если доступ отозван, "
-                      + "повторите привязку по QR-коду.";
+                    : Link.explain(e) + (master.length() == 20 && e instanceof java.net.SocketTimeoutException
+                        ? "\nПриглашение могло истечь. Покажите новый QR-код и повторите сканирование." : "");
                 runOnUiThread(() -> {
                     if (id == operation) {
                         wait.dismiss();
-                        toast(error);
+                        new AlertDialog.Builder(this).setTitle("Не удалось подключиться")
+                            .setMessage(error).setPositiveButton("Закрыть", null).show();
                     }
                 });
             }
@@ -610,6 +689,7 @@ public class Main extends Activity {
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Забыть",
                 (d, i) -> {
+                    ProfileSync.stop(this);
                     p.edit()
                         .remove("ip")
                         .remove("deviceId")
@@ -632,12 +712,20 @@ public class Main extends Activity {
         EditText mac = field(l, "MAC сетевой карты", p.getString("mac", "")),
                  bc = field(l, "Широковещательный адрес", p.getString("bc", "")),
                  ip = field(l, "Локальный IP компьютера", p.getString("ip", "")),
-                 key = field(l, "Постоянный ключ ПК", p.getString("key", ""));
+                 key = field(l, "Временный код привязки", "");
         key.setHint(linked() ? "Уже привязан • оставьте пустым" : "20 знаков из окна ПК");
         key.setInputType(129);
         key.setSaveEnabled(false);
         key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        TextView showPair = btn(l, "Показать код", null);
+        showPair.setOnClickListener(v -> {
+            boolean mask = key.getTransformationMethod() == null;
+            key.setTransformationMethod(mask ? android.text.method.PasswordTransformationMethod.getInstance() : null);
+            key.setSelection(key.length());
+            showPair.setText(mask ? "Показать код" : "Скрыть код");
+        });
         AlertDialog d = dialog("Связь с ПК", l);
+        d.setOnDismissListener(ignored -> key.setText(""));
         d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         primary(l, "Сохранить", v -> {
             try {

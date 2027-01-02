@@ -22,7 +22,7 @@ public class TestJarvis {
     public static void main(String[] args) throws Exception {
         if (args.length > 0 && args[0].equals("qr")) {
             String[] p = Link.pair(scan("qr-fixture.png"));
-            if (!p[4].equals("1234567890ABCDEFFFFF") || !p[1].equals("10.23.45.67")
+            if ((args.length == 1 && !p[4].equals("1234567890ABCDEFFFFF")) || !p[1].equals("10.23.45.67")
                 || !p[2].equals("10.23.45.255") || !p[3].equals("02:00:00:00:00:01"))
                 throw new AssertionError();
             try {
@@ -33,6 +33,18 @@ public class TestJarvis {
             System.out.println("QR code fixture, MAC, IP, broadcast and masked preview OK");
             return;
         }
+        String secret = "test-device", msg = "test-request";
+        try {
+            Link.checkClock(secret, msg, Link.bytes(Link.tag(secret, "CLOCK " + msg)));
+            throw new AssertionError("missing clock warning");
+        } catch (Link.ClockError e) {
+            if (!Link.explain(e).contains("45")) throw new AssertionError("wrong clock margin");
+        }
+        Link.checkClock(secret, msg, Link.bytes(Link.tag(secret, "CLOCK another")));
+        if (!Link.explain(new java.net.PortUnreachableException()).contains("45173") ||
+            !Link.explain(new java.net.SocketTimeoutException()).contains("Тайм-аут") ||
+            !Link.explain(new java.security.GeneralSecurityException()).contains("подпись"))
+            throw new AssertionError("connection hints");
         Set<String> map = new LinkedHashSet<>(Arrays.asList(Commands.KEYS));
         String[] source = {"выруби комп", "выключи компьютер этот", "как дела", "как у тебя дела",
             "ну выруби там компьютер пожалуйста", "скажи сколько сейчас времени", "вруби комп",

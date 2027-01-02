@@ -24,10 +24,10 @@ class Link {
 
     static InetAddress local(String ip) throws Exception {
         if (!ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))
-            throw new Exception();
+            throw new IllegalArgumentException();
         InetAddress a = InetAddress.getByName(ip);
         if (!a.isSiteLocalAddress() || !a.getHostAddress().equals(ip))
-            throw new Exception();
+            throw new IllegalArgumentException();
         return a;
     }
 
@@ -69,16 +69,71 @@ class Link {
     }
 
     enum Connection { UNPAIRED, ONLINE, NO_REPLY }
-    static Connection checkPC(String ip, String key) {
-        if (key.length() != 64)
-            return Connection.UNPAIRED;
+    static final class Report {
+        final Connection state;
+        final String detail;
+        Report(Connection state, String detail) { this.state = state; this.detail = detail; }
+    }
+    static String explain(Exception e) {
+        if (e instanceof SocketTimeoutException)
+            return "Тайм-аут UDP 45173. Нет ответа. Проверьте IP, общую Wi-Fi сеть, приём команд и брандмауэр Windows. Если доступ отозван, подключитесь заново.";
+        if (e instanceof PortUnreachableException)
+            return "Порт UDP 45173 недоступен. Запустите Jarvis PC и разрешите связь для домашнего IP.";
+        if (e instanceof NoRouteToHostException || e instanceof SocketException)
+            return "Нет маршрута до ПК. Проверьте Wi-Fi, VPN и изоляцию устройств гостевой сети.";
+        if (e instanceof ClockError) return e.getMessage();
+        if (e instanceof GeneralSecurityException)
+            return "Не удалось подтвердить подпись ПК. Сверьте адрес и привязку.";
+        if (e instanceof IllegalArgumentException)
+            return "Проверьте локальный IPv4 и ключ устройства. При необходимости обновите привязку.";
+        return "Ошибка обмена с ПК. Проверьте версию приложения и сохранённую привязку.";
+    }
+    static Report diagnose(String ip, String key) {
+        if (key == null || key.length() != 64)
+            return new Report(Connection.UNPAIRED, "Ключ телефона недоступен. Отсканируйте новый QR-код.");
         try {
+            long start = System.nanoTime();
             if (contact(ip, key, false))
-                return Connection.ONLINE;
-        } catch (Exception ignored) {
-            // Only a verified reply to this PING counts as success.
-        }
-        return Connection.NO_REPLY;
+                return new Report(Connection.ONLINE, "Ответ за " + (System.nanoTime() - start)/1000000 + " мс · UDP 45173");
+        } catch (Exception e) { return new Report(Connection.NO_REPLY, explain(e)); }
+        return new Report(Connection.NO_REPLY, "ПК временно не принимает команды.");
+    }
+    static Connection checkPC(String ip, String key) { return diagnose(ip, key).state; }
+
+    static final class ClockError extends GeneralSecurityException {
+        ClockError() { super("Часы ПК и телефона расходятся больше чем на 45 с. Включите автоматическую дату и время на обоих устройствах."); }
+    }
+    static void checkClock(String key, String msg, byte[] reply) throws Exception {
+        if (MessageDigest.isEqual(bytes(tag(key, "CLOCK " + msg)), reply)) throw new ClockError();
+    }
+
+    // SYNC uses encrypt-then-MAC. The request signature covers the IV and ciphertext.
+    // Authenticate the response against this exact request before attempting decryption.
+    static String secure(String ip, String key, String json) throws Exception {
+        if (!key.matches("[A-F0-9]{64}")) throw new GeneralSecurityException();
+        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding");
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, syncKey(key, "upload"));
+        Base64.Encoder enc = Base64.getEncoder();
+        String box = enc.encodeToString(cipher.getIV()) + "." +
+            enc.encodeToString(cipher.doFinal(json.getBytes(StandardCharsets.UTF_8)));
+        String payload = "SYNC:" + box + " " + System.currentTimeMillis() / 1000 + " " + UUID.randomUUID();
+        String msg = payload + " " + tag(key, payload);
+        if (msg.length() > 16384) throw new IllegalArgumentException();
+        byte[] reply = exchange(ip, msg, 3000);
+        checkClock(key, msg, reply);
+        String response = new String(reply, StandardCharsets.US_ASCII);
+        if (response.indexOf(' ') != 44) throw new GeneralSecurityException();
+        String data = response.substring(45);
+        if (!MessageDigest.isEqual(bytes(tag(key, "SYNC " + msg + " " + data)), bytes(response.substring(0, 44))))
+            throw new GeneralSecurityException();
+        String[] parts = data.split("[.]", -1);
+        if (parts.length != 2) throw new GeneralSecurityException();
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, syncKey(key, "download"),
+            new javax.crypto.spec.IvParameterSpec(Base64.getDecoder().decode(parts[0])));
+        return new String(cipher.doFinal(Base64.getDecoder().decode(parts[1])), StandardCharsets.UTF_8);
+    }
+    static SecretKeySpec syncKey(String key, String direction) throws Exception {
+        return new SecretKeySpec(Base64.getDecoder().decode(tag(key, "JARVIS/1/" + direction)), "AES");
     }
 
     private static byte[] exchange(String ip, String msg, int timeout) throws Exception {
@@ -87,7 +142,7 @@ class Link {
             s.setSoTimeout(timeout);
             byte[] req = bytes(msg);
             s.send(new DatagramPacket(req, req.length));
-            DatagramPacket reply = new DatagramPacket(new byte[4096], 4096);
+            DatagramPacket reply = new DatagramPacket(new byte[16384], 16384);
             s.receive(reply);
             return Arrays.copyOf(reply.getData(), reply.getLength());
         }
@@ -134,7 +189,9 @@ class Link {
                 throw new IllegalArgumentException();
             String payload = verb + " " + System.currentTimeMillis() / 1000 + " " + UUID.randomUUID();
             String msg = payload + " " + tag(key, payload);
-            String reply = new String(exchange(ip, msg, 1900), StandardCharsets.US_ASCII);
+            byte[] packet = exchange(ip, msg, 1900);
+            checkClock(key, msg, packet);
+            String reply = new String(packet, StandardCharsets.US_ASCII);
             if (reply.indexOf(' ') != 44)
                 throw new GeneralSecurityException();
             String state = reply.substring(45);
@@ -161,6 +218,7 @@ class Link {
 
     static String parseReply(String verb, String key, String payload, String msg, byte[] body)
         throws Exception {
+        checkClock(key, msg, body);
         if (verb.equals("LIST")) {
             String raw = new String(body, StandardCharsets.US_ASCII);
             int space = raw.indexOf(' ');

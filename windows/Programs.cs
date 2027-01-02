@@ -191,6 +191,7 @@ class Programs {
                 Save();
                 refresh();
             };
+            JarvisPC.Style(d);
             d.ShowDialog(owner);
         }
     }
@@ -221,28 +222,34 @@ class PairCode {
         }
     }
 
-    // Average blocks of the real QR before smoothing, so the preview has no crisp modules.
-    public static Bitmap Cover(string data) {
-        using (var img = Encode(data)) using (var tiny = new Bitmap(23, 23)) {
-            for (int y = 0; y < 23; y++)
-                for (int x = 0; x < 23; x++) {
-                    int sum = 0, n = 0;
-                    for (int v = y * img.Height / 23; v < (y + 1) * img.Height / 23; v++)
-                        for (int u = x * img.Width / 23; u < (x + 1) * img.Width / 23; u++) {
-                            sum += img.GetPixel(u, v).R;
-                            n++;
-                        }
-                    int c = sum / n;
-                    tiny.SetPixel(x, y, Color.FromArgb(c, c, c));
+    // Decorative placeholder contains no pairing data.
+    public static Bitmap Cover(string unused) {
+        var image = new Bitmap(238, 238) { Tag = "cover" };
+        using (var g = Graphics.FromImage(image)) {
+            g.Clear(JarvisPC.Card);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TranslateTransform(119, 119);
+            using (var thin = new Pen(Color.FromArgb(39, 83, 96), 1))
+            using (var arc = new Pen(Color.FromArgb(69, 166, 164), 3))
+            using (var line = new Pen(JarvisPC.Accent, 4)) {
+                line.StartCap = line.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                foreach (int r in new[] { 60, 80, 108 }) g.DrawEllipse(thin, -r,-r, 2*r, 2*r);
+                for (int i = 0; i < 72; i++) {
+                    g.DrawLine(i % 9 == 0 ? arc : thin, 0, 94, 0, i % 3 == 0 ? 104 : 98);
+                    g.RotateTransform(5);
                 }
-            var result = new Bitmap(238, 238);
-            using (var g = Graphics.FromImage(result)) {
-                g.Clear(Color.White);
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
-                g.DrawImage(tiny, 0, 0, 238, 238);
+                for (int i = 0; i < 4; i++) {
+                    g.DrawArc(arc, -79,-79,158,158,10,48);
+                    g.DrawLine(line,-29,-29,-15,-29);
+                    g.DrawLine(line,-29,-29,-29,-15);
+                    g.RotateTransform(90);
+                }
+                for (int i = -2; i <= 2; i++) {
+                    int n = i == 0 ? 17 : Math.Abs(i) == 1 ? 10 : 4;
+                    g.DrawLine(line,i*8,-n,i*8,n);
+                }
             }
-            return result;
         }
+        return image;
     }
 }

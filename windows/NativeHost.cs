@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Management;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
@@ -23,8 +25,36 @@ static class NativeHost {
     static string Manifest(int i) {
         return Path.Combine(Folder, i == 0 ? "firefox-host.json" : "chromium-host.json");
     }
-    static string Pipe(string engine) {
-        return "JarvisPublicVideo04_" + WindowsIdentity.GetCurrent().User.Value + "_" + engine;
+    // Native messaging uses the same extension ID across Chromium browsers. Route by
+    // executable, so a running extension in another browser cannot take the command.
+    internal static string BrowserChannel(string path) {
+        if (String.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path)) return null;
+        string full = Path.GetFullPath(path).ToUpperInvariant();
+        // Firefox Store starts through a stable alias, but runs in a versioned directory.
+        if (full.Contains(@"\WINDOWSAPPS\MOZILLA.FIREFOX_") &&
+            full.EndsWith(@"_N80BBVH6B1YT2\FIREFOX.EXE", StringComparison.Ordinal))
+            return "firefox-store";
+        using (var hash = SHA256.Create())
+            return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(full))).Replace("-", "");
+    }
+    static string ParentBrowser() {
+        int pid;
+        using (var self = Process.GetCurrentProcess()) pid = self.Id;
+        // Some Chromium versions launch native messaging through cmd.exe.
+        for (int i = 0; i < 3; i++) {
+            using (var process = new ManagementObject("Win32_Process.Handle=\"" + pid + "\"")) {
+                if (i != 0) {
+                    string path = process["ExecutablePath"] as string;
+                    if (!String.Equals(Path.GetFileName(path), "cmd.exe", StringComparison.OrdinalIgnoreCase))
+                        return BrowserChannel(path);
+                }
+                pid = Convert.ToInt32(process["ParentProcessId"]);
+            }
+        }
+        return null;
+    }
+    static string Pipe(string channel) {
+        return "JarvisPublicVideo05_" + WindowsIdentity.GetCurrent().User.Value + "_" + channel;
     }
     public static bool Registered() {
         try {
@@ -63,16 +93,13 @@ static class NativeHost {
         }
     }
     public static bool StartIfNative(string[] args) {
-        string engine = null;
-        if (args.Length >= 2 && args[1] == FirefoxId &&
-            String.Equals(args[0], Manifest(0), StringComparison.OrdinalIgnoreCase))
-            engine = "firefox";
-        else if (args.Length > 0 && args[0] == Origin)
-            engine = "chromium";
-        if (engine == null)
+        bool firefox = args.Length >= 2 && args[1] == FirefoxId &&
+            String.Equals(args[0], Manifest(0), StringComparison.OrdinalIgnoreCase);
+        if (!firefox && (args.Length == 0 || args[0] != Origin))
             return false;
         try {
-            Serve(engine, Console.OpenStandardInput(), Console.OpenStandardOutput());
+            string channel = ParentBrowser();
+            if (channel != null) Serve(channel, Console.OpenStandardInput(), Console.OpenStandardOutput());
         } catch {
         }
         return true;
@@ -105,7 +132,7 @@ static class NativeHost {
         return status == "OK" || status == "VIDEO" || status == "PLAYBLOCKED" || status == "FULLBLOCKED" ||
                status == "RESULTS" || status == "UNAVAILABLE";
     }
-    static void Serve(string engine, Stream input, Stream output) {
+    static void Serve(string channel, Stream input, Stream output) {
         var sid = WindowsIdentity.GetCurrent().User;
         var security = new PipeSecurity();
         security.SetAccessRuleProtection(true, false);
@@ -115,7 +142,7 @@ static class NativeHost {
         // A pending stdio read also detects browser exit when no PC is connected.
         Task<string> read = Task.Run(() => Receive(input));
         using (var pipe =
-                   new NamedPipeServerStream(Pipe(engine), PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                   new NamedPipeServerStream(Pipe(channel), PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                                              PipeOptions.Asynchronous, 4096, 4096, security)) {
             while (true) {
                 Task wait = pipe.WaitForConnectionAsync();
@@ -151,11 +178,9 @@ static class NativeHost {
             }
         }
     }
-    public static string Request(PcAction action, string browser) {
-        string engine = browser == "firefox"                         ? "firefox"
-                        : browser == "chrome" || browser == "msedge" ? "chromium"
-                                                                     : null;
-        if (engine == null || !Registered())
+    public static string Request(PcAction action, string browserPath) {
+        string channel = BrowserChannel(browserPath);
+        if (channel == null || !Registered())
             return null;
         string request = "DO:" + action.Kind +
                          (action.Arg == "" ? ""
@@ -164,7 +189,7 @@ static class NativeHost {
                                                        .Replace('+', '-')
                                                        .Replace('/', '_'));
         using (var pipe =
-                   new NamedPipeClientStream(".", Pipe(engine), PipeDirection.InOut, PipeOptions.Asynchronous,
+                   new NamedPipeClientStream(".", Pipe(channel), PipeDirection.InOut, PipeOptions.Asynchronous,
                                              TokenImpersonationLevel.Identification)) {
             try {
                 pipe.Connect(230);

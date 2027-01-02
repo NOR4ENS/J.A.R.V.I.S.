@@ -12,10 +12,11 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 
+[assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly:System.Reflection.AssemblyTitle("J.A.R.V.I.S. PC")]
 [assembly:System.Reflection.AssemblyProduct("J.A.R.V.I.S.")]
-[assembly:System.Reflection.AssemblyVersion("0.4.1.0")]
-[assembly:System.Reflection.AssemblyFileVersion("0.4.1.0")]
+[assembly:System.Reflection.AssemblyVersion("0.5.0.0")]
+[assembly:System.Reflection.AssemblyFileVersion("0.5.0.0")]
 
 class Protocol {
     public static string Tag(string k, string msg) {
@@ -28,6 +29,17 @@ class Protocol {
         return Tag(key, "DATA " + request + " " + data) + " " + data;
     }
 
+    public static bool WrongClock(string msg, string key, long now) {
+        var fields = msg.Split(' ');
+        long t;
+        if (fields.Length != 4 || !long.TryParse(fields[1], out t) || (t >= now - 45 && t <= now + 45))
+            return false;
+        var expected = Tag(key, string.Join(" ", fields, 0, 3));
+        if (expected.Length != fields[3].Length) return false;
+        int diff = 0;
+        for (int i = 0; i < expected.Length; i++) diff |= expected[i] ^ fields[3][i];
+        return diff == 0;
+    }
     readonly Dictionary<string, long> seen = new Dictionary<string, long>();
     public string Check(string msg, string key, long now) {
         string[] a = msg.Split(' ');
@@ -36,7 +48,8 @@ class Protocol {
         if (a.Length != 4 ||
             (a[0] != "PING" && a[0] != "OFF" && a[0] != "LIST" &&
              !System.Text.RegularExpressions.Regex.IsMatch(a[0], @"\AOPEN:[a-z0-9]{1,16}\z") &&
-             !a[0].StartsWith("JOIN:", StringComparison.Ordinal) && PcAction.Parse(a[0]) == null) ||
+             !a[0].StartsWith("JOIN:", StringComparison.Ordinal) &&
+             !a[0].StartsWith("SYNC:", StringComparison.Ordinal) && PcAction.Parse(a[0]) == null) ||
             !long.TryParse(a[1], out t) || t < now - 45 || t > now + 45 ||
             !Guid.TryParseExact(a[2], "D", out g))
             return null;
@@ -58,44 +71,21 @@ class Protocol {
     }
 }
 
-// WinForms uses the system gray-text color for disabled buttons, even on a dark surface.
-sealed class JarvisButton : Button {
-    protected override void OnPaint(PaintEventArgs e) {
-        if (Enabled) {
-            base.OnPaint(e);
-            return;
-        }
-        e.Graphics.Clear(Color.FromArgb(16, 32, 47));
-        ControlPaint.DrawBorder(e.Graphics, ClientRectangle, Color.FromArgb(49, 76, 92),
-                                ButtonBorderStyle.Solid);
-        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Color.FromArgb(151, 177, 193),
-                              TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-    }
-}
-
-class JarvisPC : Form {
+partial class JarvisPC : Form {
     readonly Label status = new Label();
     readonly Button cancel = new JarvisButton();
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     readonly Protocol auth = new Protocol();
-    UdpClient socket;
+    volatile UdpClient socket;
     volatile bool closed;
-    readonly string key;
+    string key, claimKey, claimVerb;
+    bool claimDenied;
+    DateTime claimUntil;
     int left;
     static string Key() {
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                  "JarvisPublic");
-        Directory.CreateDirectory(folder);
-        string file = Path.Combine(folder, "pair.bin");
-        if (File.Exists(file))
-            return Encoding.ASCII.GetString(
-                ProtectedData.Unprotect(File.ReadAllBytes(file), null, DataProtectionScope.CurrentUser));
         byte[] k = new byte[10];
         using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(k);
-        string s = BitConverter.ToString(k).Replace("-", "");
-        File.WriteAllBytes(
-            file, ProtectedData.Protect(Encoding.ASCII.GetBytes(s), null, DataProtectionScope.CurrentUser));
-        return s;
+        return BitConverter.ToString(k).Replace("-", "");
     }
 
     static readonly string folderPath = Path.Combine(
@@ -195,16 +185,18 @@ class JarvisPC : Form {
             bound = ip;
             retry.Stop();
             ips.SelectedItem = ip.ToString();
-            enable.Enabled = false;
+            enable.Enabled = true;
             ips.Enabled = false;
-            enable.Text = "Связь разрешена";
+            enable.Text = "Остановить приём команд";
+            enable.BackColor = PanelColor;
+            enable.ForeColor = Ink;
             netState.Text = "●   Приём команд включён";
             netState.ForeColor = Accent;
             status.Text = phones.Devices.Length > 0
                               ? "Сеть сохранена. Доверенные телефоны могут отправлять команды."
                               : "На Android нажмите «Подключить по QR-коду». Затем сверьте код на обоих " +
                                 "устройствах и подтвердите телефон здесь.";
-            new Thread(new ThreadStart(() => Serve(ip, mask))) { IsBackground = true }.Start();
+            new Thread(new ThreadStart(() => Serve(ip, mask, udp))) { IsBackground = true }.Start();
             tray.Status("Приём команд включён");
             Preview();
             if (!automatic)
@@ -213,7 +205,7 @@ class JarvisPC : Form {
             if (ex.SocketErrorCode == SocketError.AddressAlreadyInUse ||
                 ex.SocketErrorCode == SocketError.AccessDenied) {
                 tray.Status("Порт связи недоступен");
-                status.Text = "Порт связи занят или недоступен. Проверьте, не запущена ли другая копия Jarvis PC.";
+                status.Text = "UDP 45173 занят или недоступен. Проверьте другую копию Jarvis PC и правила брандмауэра.";
             } else {
                 status.Text = ex.Message;
             }
@@ -245,32 +237,9 @@ class JarvisPC : Form {
     readonly System.Windows.Forms.Timer hideTimer = new System.Windows.Forms.Timer { Interval = 1000 };
     readonly TrustedPhones phones;
     string qrData;
-    int reveal, keySeconds;
-    DateTime hideAt, keyHideAt;
+    int reveal;
+    DateTime hideAt;
     TrustedPhones.Phone displayed;
-    static readonly Color Accent = Color.FromArgb(102, 238, 208), Muted = Color.FromArgb(166, 191, 208),
-                          PanelColor = Color.FromArgb(17, 38, 55);
-    void Place(Control c, int x, int y, int width, int height) {
-        c.SetBounds(x, y, width, height);
-        Controls.Add(c);
-    }
-    Label Caption(string text, int x, int y, int w, int h, int size, Color color) {
-        var label = new Label { Text = text, Font = new Font("Segoe UI", size), ForeColor = color,
-                                TextAlign = ContentAlignment.MiddleLeft };
-        Place(label, x, y, w, h);
-        return label;
-    }
-    void Btn(Button b, string text, int x, int y, int width, int height, bool primary) {
-        b.FlatStyle = FlatStyle.Flat;
-        b.Text = text;
-        b.BackColor = primary ? Accent : PanelColor;
-        b.ForeColor = primary ? BackColor : ForeColor;
-        b.FlatAppearance.BorderColor = primary ? Accent : Color.FromArgb(51, 89, 107);
-        b.FlatAppearance.MouseOverBackColor =
-            primary ? Color.FromArgb(155, 255, 229) : Color.FromArgb(30, 65, 83);
-        b.Cursor = Cursors.Hand;
-        Place(b, x, y, width, height);
-    }
     void Picture(Image img) {
         var old = art.Image;
         art.Image = img;
@@ -278,37 +247,62 @@ class JarvisPC : Form {
             old.Dispose();
     }
     void HideCode() {
-        if (reveal <= 0)
-            return;
         reveal = 0;
+        key = qrData = null;
+        check.Checked = check.Enabled = false;
+        keyBox.Clear();
         showCode.Text = "Показать QR-код";
-        Picture(null);
-        if (qrData != null)
-            Picture(PairCode.Cover(qrData));
+        if (art.Image == null || art.Image.Tag == null) Picture(PairCode.Cover(null));
     }
     void Preview() {
-        if (!Visible)
-            return;
+        if (!Visible) return;
         HideCode();
-        check.Checked = false;
-        showCode.Enabled = false;
-        if (ips.SelectedItem == null) {
-            qrData = null;
-            Picture(null);
-            return;
-        }
+        showCode.Enabled = bound != null && left == 0 && displayed == null;
+    }
+    void RevealCode() {
+        if (reveal > 0) { HideCode(); return; }
+        if (bound == null || left > 0 || displayed != null) return;
         try {
-            string data = PairCode.ForAddress(IPAddress.Parse((string)ips.SelectedItem), key);
-            if (data != qrData) {
-                Picture(PairCode.Cover(data));
-                qrData = data;
-            }
-            showCode.Enabled = socket != null && left == 0;
-        } catch (Exception err) {
-            qrData = null;
-            Picture(null);
-            status.Text = err.Message;
+            key = Key();
+            qrData = PairCode.ForAddress(bound, key);
+            Picture(PairCode.Encode(qrData));
+            reveal = 60;
+            hideAt = DateTime.UtcNow.AddSeconds(60);
+            keyBox.Text = key;
+            check.Enabled = true;
+            showCode.Text = "Скрыть QR-код   ·   60 с";
+        } catch (Exception err) { HideCode(); status.Text = err.Message; }
+    }
+    string Enroll(string command, string msg, long time) {
+        var now = DateTime.UtcNow;
+        if (left != 0) return null;
+        // Claim the open invitation on the first valid enrollment. Only that exact
+        // public key and device name may poll after hiding, denial or approval.
+        string token = command == claimVerb && now < claimUntil ? claimKey :
+            (reveal > 0 && now < hideAt ? key : null);
+        if (token == null) return null;
+        if (auth.Check(msg, token, time) == null) {
+            if (Protocol.WrongClock(msg, token, time)) return Protocol.Tag(token, "CLOCK " + msg);
+            return null;
         }
+        string state = token == claimKey && phones.Pending == null && claimDenied
+            ? "DENIED" : phones.Join(command, now);
+        if (state == "WAIT" && token == key) {
+            claimDenied = false;
+            claimVerb = command;
+            claimKey = token;
+            claimUntil = now.AddSeconds(180);
+            HideCode();
+        }
+        if (displayed != phones.Pending) {
+            RefreshPhones();
+            if (displayed != null) {
+                SelectPage(0);
+                ShowPanel();
+                status.Text = "Сравните 8 знаков на обоих экранах перед подтверждением.";
+            }
+        }
+        return Protocol.Tag(token, "JOIN " + msg + " " + state) + " " + state;
     }
     void RefreshPhones() {
         displayed = phones.Pending;
@@ -316,10 +310,12 @@ class JarvisPC : Form {
         devicesButton.Text = "Доверенные телефоны   ·   " + phones.Devices.Length;
         pairing.Text = waiting
                            ? "Сверьте код  ·  " + displayed.Id.Substring(0, 8) + "\n" + displayed.Name
-                           : "Телефон запомнит этот ПК. При повторном запуске подтверждение не понадобится.";
+                           : "QR-код действует 60 секунд для одного телефона. При каждом показе код меняется. Привязка сохранится.";
         pairing.ForeColor = waiting ? Accent : Muted;
         trust.Visible = deny.Visible = waiting;
         devicesButton.Visible = !waiting;
+        showCode.Enabled = !waiting && bound != null && left == 0;
+        PhoneChoices();
         if (waiting) {
             HideCode();
             check.Checked = false;
@@ -365,6 +361,10 @@ class JarvisPC : Form {
                                     MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return;
                 try {
+                    if (profiles.Phone == p.Id) {
+                        profiles.Save(profiles.Profile, "", profiles.Revision);
+                        ProfileChanged();
+                    }
                     phones.Revoke(p, DateTime.UtcNow);
                     refresh();
                     RefreshPhones();
@@ -374,6 +374,7 @@ class JarvisPC : Form {
                 }
             };
             refresh();
+            Style(d);
             d.ShowDialog(this);
         }
     }
@@ -384,16 +385,9 @@ class JarvisPC : Form {
         this.tray = tray;
         tray.Attach(this);
         Text = "J.A.R.V.I.S. PC";
-        Font = new Font("Segoe UI", 10);
-        AutoScaleMode = AutoScaleMode.None;
-        ClientSize = new Size(688, 570);
-        BackColor = Color.FromArgb(9, 20, 32);
-        ForeColor = Color.White;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
         Directory.CreateDirectory(folderPath);
         phones = new TrustedPhones(folderPath);
-        key = Key();
+        profiles = new ProfileSync(folderPath);
         string file = Path.Combine(folderPath, "network.txt");
         if (File.Exists(file)) {
             string[] rows = File.ReadAllLines(file);
@@ -402,59 +396,9 @@ class JarvisPC : Form {
                 savedAdapter = rows[1];
             }
         }
-        Caption("J.A.R.V.I.S.   /   ПК   0.4.1", 24, 11, 310, 36, 15, Accent);
-        netState.Text = "Связь выключена";
-        netState.TextAlign = ContentAlignment.MiddleRight;
-        netState.ForeColor = Muted;
-        Place(netState, 353, 14, 311, 32);
-        Caption("IP этого компьютера в домашней сети", 24, 55, 430, 25, 10, Muted);
-        ips.Font = new Font("Consolas", 14);
-        Place(ips, 24, 87, 316, 36);
-        Btn(enable, "Разрешить связь", 358, 82, 306, 40, true);
-        Place(art, 24, 145, 238, 238);
-        Btn(showCode, "Показать QR-код", 24, 396, 238, 43, false);
-        showCode.Click += (s, e) => {
-            try {
-                if (reveal > 0) {
-                    HideCode();
-                    return;
-                }
-                if (qrData == null || bound == null)
-                    return;
-                Picture(PairCode.Encode(qrData));
-                reveal = 45;
-                hideAt = DateTime.UtcNow.AddSeconds(45);
-                showCode.Text = "Скрыть QR-код   ·   45 с";
-            } catch (Exception err) {
-                status.Text = err.Message;
-            }
-        };
-        Caption("Постоянный ключ ПК для привязки", 288, 139, 378, 25, 10, Muted);
-        var keyBox = new TextBox { ReadOnly = true,
-                                   TabStop = false,
-                                   Text = key,
-                                   BackColor = PanelColor,
-                                   ForeColor = Color.White,
-                                   BorderStyle = BorderStyle.FixedSingle,
-                                   UseSystemPasswordChar = true,
-                                   Font = new Font("Consolas", 12) };
-        Place(keyBox, 288, 171, 256, 30);
-        Place(check, 560, 167, 110, 32);
-        check.CheckedChanged += (s, e) => {
-            keyBox.UseSystemPasswordChar = !check.Checked;
-            keySeconds = check.Checked ? 45 : 0;
-            keyHideAt = DateTime.UtcNow.AddSeconds(45);
-        };
-        Deactivate += (s, e) => {
-            HideCode();
-            check.Checked = false;
-        };
-        Place(pairing, 288, 209, 376, 55);
-        pairing.TextAlign = ContentAlignment.MiddleLeft;
-        pairing.AutoEllipsis = true;
-        Btn(trust, "Доверять этому телефону", 288, 272, 248, 44, true);
-        Btn(deny, "Отклонить", 546, 272, 118, 44, false);
-        Btn(devicesButton, "Доверенные телефоны", 288, 272, 376, 44, false);
+        LayoutShell();
+        showCode.Click += (s,e) => RevealCode();
+        Deactivate += (s,e) => { HideCode(); MaskApi(); };
         devicesButton.Click += (s, e) => ManagePhones();
         trust.Click += (s, e) => {
             try {
@@ -467,12 +411,12 @@ class JarvisPC : Form {
             }
         };
         deny.Click += (s, e) => {
+            claimDenied = true;
             phones.Deny(DateTime.UtcNow);
             RefreshPhones();
             status.Text = "Запрос отклонён.";
         };
         RefreshPhones();
-        Btn(apps, "Программы для запуска", 288, 334, 376, 44, false);
         apps.Click += (s, e) => {
             try {
                 programs.Manage(this);
@@ -480,7 +424,6 @@ class JarvisPC : Form {
                 status.Text = err.Message;
             }
         };
-        Btn(browser, "Браузер и YouTube", 288, 396, 376, 43, false);
         browser.AutoEllipsis = true;
         browser.Click += (s, e) => {
             try {
@@ -490,23 +433,15 @@ class JarvisPC : Form {
                 status.Text = err.Message;
             }
         };
-        Place(status, 24, 450, 640, 57);
-        status.TextAlign = ContentAlignment.MiddleLeft;
-        status.Text = "Выберите домашнюю сеть и разрешите связь один раз. После закрытия окна " +
-                      "программа продолжит работать в трее.";
-        Btn(cancel, "Отменить выключение", 24, 511, 640, 40, false);
-        cancel.Enabled = false;
-        cancel.Visible = false;
-        autoStart.Text = "Запускать в трее при входе в Windows";
-        autoStart.ForeColor = Muted;
-        Place(autoStart, 24, 516, 380, 30);
-        Btn(toTray, "Скрыть в трей", 464, 511, 200, 40, false);
         toTray.Click += (s, e) => HidePanel();
         autoStart.Enabled = false;
-        Shown += async (s, e) => {
+        Shown += (s,e) => {
+            try { browser.Text = "Браузер и YouTube   ·   " + programs.Browser.Label; }
+            catch { status.Text = "Не удалось прочитать настройки браузера. Проверьте папку JarvisPublic."; }
+        };
+        startupCheck = async () => {
             try {
-                browser.Text = "Браузер и YouTube   ·   " + programs.Browser.Label;
-                bool active = await System.Threading.Tasks.Task.Run(() => SignIn.Enabled(StartupName));
+                bool active = await System.Threading.Tasks.Task.Run(() => SignIn.Migrate(StartupName));
                 if (!closed) {
                     autoStart.Checked = active;
                     autoStart.Enabled = true;
@@ -518,10 +453,10 @@ class JarvisPC : Form {
         };
         autoStart.Click += (s, e) => {
             try {
-                bool scheduled = SignIn.Set(StartupName, autoStart.Checked);
+                SignIn.Set(StartupName, autoStart.Checked);
                 status.Text = !autoStart.Checked ? "Автозапуск этой версии отключён."
-                    : scheduled ? "Быстрый запуск в трее при входе в Windows включён."
-                                : "Запуск в трее включён через автозагрузку Windows. Возможна задержка.";
+                    : SignIn.DisabledByWindows(StartupName) ? "Запись создана, но отключена в Windows. Включите её в диспетчере задач."
+                    : "Добавлено в «Автозагрузка приложений» диспетчера задач. Запуск в трее при входе.";
             } catch (Exception ex) {
                 autoStart.Checked = !autoStart.Checked;
                 status.Text = ex.Message;
@@ -551,13 +486,15 @@ class JarvisPC : Form {
             }
         };
         hideTimer.Tick += (s, e) => {
+            RefreshVoice();
             if (reveal == 1 || reveal > 0 && DateTime.UtcNow >= hideAt)
                 HideCode();
             else if (reveal > 1)
                 showCode.Text = "Скрыть QR-код   ·   " + (--reveal) + " с";
-            if (keySeconds > 0 && (--keySeconds == 0 || DateTime.UtcNow >= keyHideAt))
-                check.Checked = false;
+            if (!apiKey.UseSystemPasswordChar && DateTime.UtcNow >= maskAt) MaskApi();
+            if (claimVerb != null && DateTime.UtcNow >= claimUntil) claimVerb = claimKey = null;
             if (phones.Expire(DateTime.UtcNow)) {
+                claimDenied = true;
                 RefreshPhones();
                 if (left == 0)
                     status.Text = "Запрос истёк. Попробуйте ещё раз.";
@@ -567,6 +504,32 @@ class JarvisPC : Form {
         ips.DropDown += (s, e) => RefreshAddresses();
         ips.SelectedIndexChanged += (s, e) => Preview();
         enable.Click += (s, e) => {
+            if (left > 0) return;
+            if (socket != null) {
+                try {
+                    File.Delete(Path.Combine(folderPath, "network.txt"));
+                    retry.Stop();
+                    var old = socket;
+                    socket = null;
+                    old.Close();
+                    bound = null;
+                    lastContact = default(DateTime);
+                    claimVerb = claimKey = savedAddress = savedAdapter = null;
+                    phones.Deny(DateTime.UtcNow);
+                    HideCode();
+                    RefreshPhones();
+                    enable.Text = "Разрешить связь";
+                    enable.BackColor = Accent;
+                    enable.ForeColor = BG;
+                    ips.Enabled = true;
+                    netState.Text = "●   Связь выключена";
+                    netState.ForeColor = Muted;
+                    tray.Status("Связь выключена");
+                    status.Text = "Приём остановлен. Выберите другую сеть или разрешите связь заново. Привязки сохранены.";
+                    RefreshAddresses();
+                } catch (Exception err) { status.Text = err.Message; }
+                return;
+            }
             if (ips.SelectedIndex >= 0)
                 Connect(IPAddress.Parse((string)ips.SelectedItem), false);
             else
@@ -589,11 +552,13 @@ class JarvisPC : Form {
         };
         FormClosed += (s, e) => Application.ExitThread();
     }
+    readonly Action startupCheck;
     readonly CheckBox autoStart = new CheckBox();
     const string StartupName = "JarvisPublicPC";
     public void Start(bool startup, bool show) {
         // Invoke needs a window handle even when the panel has never been shown.
         var handle = Handle;
+        BeginInvoke(startupCheck);
         if (savedAddress != null) {
             tray.Status("Ожидаю домашнюю сеть");
             status.Text = "Ожидаю сохранённую сеть. При смене IP выберите новый адрес.";
@@ -619,7 +584,7 @@ class JarvisPC : Form {
         if (!CanHide)
             return;
         HideCode();
-        check.Checked = false;
+        MaskApi();
         Hide();
     }
     public void ShowPanel() {
@@ -649,6 +614,7 @@ class JarvisPC : Form {
     protected override void Dispose(bool disposing) {
         if (disposing && !closed) {
             closed = true;
+            profiles.Voice.Dispose();
             retry.Dispose();
             timer.Dispose();
             hideTimer.Dispose();
@@ -666,8 +632,12 @@ class JarvisPC : Form {
                 if (d.Modal)
                     d.Close();
         }
-        trust.Enabled = deny.Enabled = devicesButton.Enabled = apps.Enabled = browser.Enabled =
-            check.Enabled = showCode.Enabled = !countdown;
+        diagnosis.Enabled = enable.Enabled = trust.Enabled = deny.Enabled = devicesButton.Enabled = apps.Enabled = browser.Enabled =
+            !countdown;
+        showCode.Enabled = !countdown && displayed == null && bound != null;
+        if (countdown) SelectPage(0);
+        foreach (Button button in nav) button.Enabled = !countdown;
+        status.Width = countdown ? 409 : 648;
         MinimizeBox = autoStart.Visible = toTray.Visible = !countdown;
         cancel.Visible = countdown;
         TopMost = cancel.Enabled = countdown;
@@ -697,42 +667,47 @@ class JarvisPC : Form {
             return "Эта команда пока недоступна.";
         }
     }
-    void Serve(IPAddress local, IPAddress mask) {
-        while (!closed) {
+    void Serve(IPAddress local, IPAddress mask, UdpClient active) {
+        while (!closed && active == socket) {
             try {
                 IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
-                byte[] data = socket.Receive(ref remote);
-                if (data.Length > 1024 || !SameNetwork(remote.Address, local, mask))
+                byte[] data = active.Receive(ref remote);
+                if (data.Length > 16384 || !SameNetwork(remote.Address, local, mask))
                     continue;
                 string msg = Encoding.ASCII.GetString(data), command = msg.Split(' ')[0], response = null;
-                PcAction action = PcAction.Parse(command);
+                bool syncing = command.StartsWith("SYNC:", StringComparison.Ordinal);
+                if (!syncing && data.Length > 1024) continue;
+                PcAction action = syncing ? null : PcAction.Parse(command);
                 if (command == "OPEN:files" || command == "OPEN:browser")
                     action = PcAction.Parse("DO:" + command.Substring(5));
                 string videoKey = null;
                 Invoke(new Action(() => {
+                    if (active != socket) return;
                     long time = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                     if (command.StartsWith("JOIN:", StringComparison.Ordinal)) {
-                        if (left != 0 || auth.Check(msg, key, time) == null)
-                            return;
-                        string state = phones.Join(command, DateTime.UtcNow);
-                        if (displayed != phones.Pending) {
-                            RefreshPhones();
-                            if (displayed != null) {
-                                ShowPanel();
-                                status.Text =
-                                    "Новый телефон. Сравните 8 знаков на обоих экранах перед подтверждением.";
-                            }
-                        }
-                        response = Protocol.Tag(key, "JOIN " + msg + " " + state) + " " + state;
+                        response = Enroll(command, msg, time);
                         return;
                     }
                     // A pairing code is never a command key. No fallback for old clients.
                     foreach (var device in phones.Devices) {
                         string secret = device.Secret;
                         response = auth.Check(msg, secret, time);
-                        if (response == null)
+                        if (response == null) {
+                            if (Protocol.WrongClock(msg, secret, time)) {
+                                response = Protocol.Tag(secret, "CLOCK " + msg);
+                                if (left == 0) status.Text = "Часы телефона и ПК расходятся более чем на 45 с. Включите автоматическое время.";
+                                return;
+                            }
                             continue;
+                        }
                         device.Envelope = null;
+                        lastContact = DateTime.Now;
+                        if (syncing) {
+                            var before = profiles.Revision;
+                            response = profiles.Reply(device, msg, command.Substring(5));
+                            if (before != profiles.Revision) ProfileChanged();
+                            return;
+                        }
                         if (command == "PING") {
                             if (left == 0 && displayed == null) {
                                 string ping = "Последняя связь в " + DateTime.Now.ToString("HH:mm:ss");
@@ -801,7 +776,7 @@ class JarvisPC : Form {
                     }));
                 }
                 byte[] bytes = Encoding.ASCII.GetBytes(response);
-                socket.Send(bytes, bytes.Length, remote);
+                active.Send(bytes, bytes.Length, remote);
             } catch (SocketException) {
                 if (!closed)
                     Thread.Sleep(80);
