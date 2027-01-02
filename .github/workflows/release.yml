@@ -3,7 +3,9 @@ name: Publish verified beta
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v*.*.*'
+    branches:
+      - 'release/v*.*.*'
   workflow_dispatch:
 
 permissions:
@@ -15,7 +17,7 @@ concurrency:
 
 jobs:
   release:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || startsWith(github.ref, 'refs/heads/release/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -23,19 +25,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="${GITHUB_REF_NAME#release/}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           git init -q
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-          git fetch --no-tags --depth=1 origin "$GITHUB_REF:$GITHUB_REF" refs/heads/gh-pages:refs/heads/gh-pages
-          git checkout --detach "$GITHUB_SHA"
-          test "$(git rev-list -1 "$GITHUB_REF")" = "$(git rev-parse HEAD)"
+          git fetch --no-tags --depth=1 origin "refs/tags/$tag:refs/tags/$tag" refs/heads/gh-pages:refs/heads/gh-pages
+          git checkout --detach "refs/tags/$tag"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+          fi
       - name: Check signed downloads and assemble release assets
-        run: python3 tools/github_release.py "$GITHUB_REF_NAME" dist/beta --repository "$GITHUB_REPOSITORY"
+        run: python3 tools/github_release.py "$RELEASE_TAG" dist/beta --repository "$GITHUB_REPOSITORY"
       - name: Create the GitHub prerelease
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/beta/assets/* \
+          gh release create "$RELEASE_TAG" dist/beta/assets/* \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
-            --title "J.A.R.V.I.S. $GITHUB_REF_NAME · Публичная бета" \
+            --title "J.A.R.V.I.S. $RELEASE_TAG · Публичная бета" \
             --notes-file dist/beta/notes.md
