@@ -8,6 +8,16 @@ using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
 
+// CheckPanel exercises real focus loss explicitly. Keep the later network
+// scenarios independent of other windows being activated on the host desktop.
+partial class JarvisPC {
+    public bool SimulatedFocus;
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override void OnDeactivate(EventArgs e) {
+        if (!SimulatedFocus) base.OnDeactivate(e);
+    }
+}
+
 // This harness is compiled only against the isolated transport fixture in tests/loopback.py.
 class Loopback {
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
@@ -155,6 +165,7 @@ class Loopback {
             var phones = Read<TrustedPhones>(ui, "phones");
             if (args[0] == "first")
                 CheckPanel(ui);
+            ui.SimulatedFocus = true;
             Console.WriteLine(((IPEndPoint)socket.Client.LocalEndPoint).Port);
             Console.Out.Flush();
             var commands = new Thread(() => {

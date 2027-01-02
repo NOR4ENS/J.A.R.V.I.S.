@@ -39,6 +39,7 @@ def main(d):
     source=re.sub(r'PairCode\.ForAddress\([^;]+;', '"'+('JRR1' if public else 'JRV1')+'|10.23.45.67|10.23.45.255|02:00:00:00:00:01|"+key;',source)
     source=source.replace('"shutdown.exe"','"forbidden-test-executable.invalid"')
     source=source.replace('SignIn.Migrate(StartupName)', 'false')
+    source=source.replace('            Activate();', '            if (!SimulatedFocus) Activate();')
     assert 'IPAddress.Loopback,0' in source and 'Serve(IPAddress.Loopback,mask, udp)' in source and 'shutdown.exe' not in source and 'PairCode.ForAddress' not in source and 'LocalApplicationData' not in source
     (d/'Isolated.cs').write_text(source,encoding='utf8')
     run(csc,'/nologo','/codepage:65001','/r:System.Management.dll','/r:System.Security.dll','/r:System.Web.Extensions.dll','/r:Microsoft.CSharp.dll','/r:QRCoder.dll','/resource:QRCoder.dll,QRCoder.dll',
@@ -46,7 +47,9 @@ def main(d):
     link=(root/'android/src/Link.java').read_text(encoding='utf8')
     package=link.split(';')[0].split()[-1]
     link=re.sub(r's\.connect\(local\(ip\),\s*4517[23]\);','s.connect(InetAddress.getByName("127.0.0.1"),Integer.getInteger("port"));',link)
-    link=link.replace('s.setSoTimeout(timeout);','s.setSoTimeout(800);').replace('"[A-F0-9]{64}"','"[A-F0-9]{64}|[A-F0-9]{20}"')
+    # Keep the actual client's timeouts. Showing a cold WinForms window on a
+    # loaded machine can take longer than the previous 800 ms test override.
+    link=link.replace('"[A-F0-9]{64}"','"[A-F0-9]{64}|[A-F0-9]{20}"')
     assert 'Integer.getInteger' in link
     (d/'Link.java').write_text(link,encoding='utf8')
     cp=str(d)+os.pathsep+str(build.fetch('android-json.jar'))
