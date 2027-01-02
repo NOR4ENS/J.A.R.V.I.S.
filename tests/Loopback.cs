@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 // CheckPanel exercises real focus loss explicitly. Keep the later network
@@ -20,6 +21,54 @@ partial class JarvisPC {
 
 // This harness is compiled only against the isolated transport fixture in tests/loopback.py.
 class Loopback {
+    static int checks, notifications;
+    static Task<Version> feed = Task.FromResult(UpdateFeed.Installed);
+    static Task<Version> Fetch() {
+        checks++;
+        return feed;
+    }
+    static void CheckUpdates(JarvisPC ui) {
+        var button = Read<Button>(ui,"checkUpdates");
+        var badge = Read<Button>(ui,"updateBadge");
+        var download = Read<Button>(ui,"downloadUpdate");
+        var enabled = Read<CheckBox>(ui,"autoUpdates");
+        var settings = Read<UpdateSettings>(ui,"updates");
+        var message = Read<Label>(ui,"updateStatus");
+        if (checks != 1 || notifications != 0 || badge.Visible || download.Visible || !enabled.Checked)
+            throw new Exception("startup version check");
+        Version next = new Version(UpdateFeed.Installed.Major, UpdateFeed.Installed.Minor, UpdateFeed.Installed.Build + 1);
+        feed = Task.FromResult(next);
+        Action tick = () => typeof(System.Windows.Forms.Timer)
+            .GetMethod("OnTick", BindingFlags.Instance | BindingFlags.NonPublic)
+            .Invoke(Read<System.Windows.Forms.Timer>(ui,"updateTimer"), new object[] { EventArgs.Empty });
+        tick();
+        if (checks != 1) throw new Exception("automatic check was not throttled");
+        settings.LastAttempt = DateTime.UtcNow.AddDays(-2);
+        tick();
+        if (checks != 2 || notifications != 1 || !badge.Visible || !download.Visible ||
+                !message.Text.Contains(next.ToString())) throw new Exception("missing update notice");
+        Capture(ui,"pc-update");
+        settings.LastAttempt = DateTime.UtcNow.AddDays(-2);
+        tick();
+        if (checks != 3 || notifications != 1) throw new Exception("duplicate update notice");
+        enabled.Checked = false;
+        settings.LastAttempt = DateTime.UtcNow.AddDays(-2);
+        tick();
+        var pending = new TaskCompletionSource<Version>();
+        feed = pending.Task;
+        ui.HidePanel();
+        ui.ShowUpdates(true);
+        ui.ShowUpdates(true);
+        if (checks != 4 || !ui.Visible || !message.Visible || button.Enabled) throw new Exception("manual check in flight");
+        pending.SetException(new IOException("offline"));
+        Application.DoEvents();
+        if (!badge.Visible || !download.Visible || !message.Text.Contains("Не удалось") || !button.Enabled)
+            throw new Exception("offline update retry");
+        feed = Task.FromResult(UpdateFeed.Installed);
+        button.PerformClick();
+        if (checks != 5 || enabled.Checked || notifications != 1 || badge.Visible || download.Visible)
+            throw new Exception("manual update check");
+    }
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GetHandleInformation(IntPtr handle, out uint flags);
     static T Read<T>(JarvisPC form, string name) {
@@ -134,6 +183,7 @@ class Loopback {
         pages[2].PerformClick();
         if (!Read<TextBox>(ui,"apiKey").UseSystemPasswordChar) throw new Exception("key not masked");
         Capture(ui, "pc-system");
+        CheckUpdates(ui);
         pages[1].PerformClick();
         Read<TextBox>(ui,"apiAddress").Text = "https://another.example.org";
         if (Read<TextBox>(ui,"apiKey").Text.Length != 0) throw new Exception("leaked draft");
@@ -151,7 +201,7 @@ class Loopback {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         using (var tray = new Tray())
-        using (var ui = new JarvisPC(tray)) {
+        using (var ui = new JarvisPC(tray, Fetch, v => notifications++)) {
             ui.ShowInTaskbar = false;
             ui.Opacity = 0;
             ui.Start(true, false);
@@ -165,6 +215,11 @@ class Loopback {
             var phones = Read<TrustedPhones>(ui, "phones");
             if (args[0] == "first")
                 CheckPanel(ui);
+            else {
+                Application.DoEvents();
+                if (checks != 0 || Read<CheckBox>(ui,"autoUpdates").Checked)
+                    throw new Exception("update opt-out not retained");
+            }
             ui.SimulatedFocus = true;
             Console.WriteLine(((IPEndPoint)socket.Client.LocalEndPoint).Port);
             Console.Out.Flush();
@@ -213,6 +268,8 @@ class Loopback {
                             var store = Read<ProfileSync>(ui, "profiles");
                             store.Save(null, store.Phone, store.Revision);
                             Console.WriteLine("empty");
+                        } else if (arg == "receipt") {
+                            Console.WriteLine(Read<ProfileSync>(ui, "profiles").Confirmed ? "confirmed" : "waiting");
                         } else if (arg == "profile") {
                             var store = Read<ProfileSync>(ui, "profiles");
                             Console.WriteLine(store.Profile == null ? "empty" :

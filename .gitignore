@@ -29,6 +29,8 @@ devices.bin
 devices.bin.new
 provider.bin
 provider.bin.new
+updates.txt
+updates.txt.new
 browser.txt
 network.txt
 programs.txt

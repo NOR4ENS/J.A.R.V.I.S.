@@ -28,13 +28,20 @@ sealed class Tray : IDisposable {
         menu.Items.Add(state);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Открыть J.A.R.V.I.S.", null, (s, e) => window.ShowPanel());
+        var check = menu.Items.Add("Проверить обновления", null, (s, e) => window.ShowUpdates(true));
+        icon.BalloonTipClicked += (s, e) => window.ShowUpdates(false);
         var hide = menu.Items.Add("Скрыть в трей", null, (s, e) => window.HidePanel());
         menu.Items.Add(new ToolStripSeparator());
         var exit = menu.Items.Add("Выход", null, (s, e) => window.Quit());
         menu.Opening += (s, e) => {
             hide.Enabled = window.Visible && window.CanHide;
+            check.Enabled = window.CanHide;
             exit.Enabled = window.Enabled;
         };
+    }
+    public void NotifyUpdate(Version version) {
+        icon.ShowBalloonTip(10000, "Доступен Jarvis PC " + version,
+            "Обновите программу. Нажмите, чтобы открыть раздел «Система».", ToolTipIcon.Info);
     }
     public void Dispose() {
         icon.Visible = false;

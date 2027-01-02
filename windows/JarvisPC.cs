@@ -11,12 +11,13 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
+using System.Threading.Tasks;
 
 [assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly:System.Reflection.AssemblyTitle("J.A.R.V.I.S. PC")]
 [assembly:System.Reflection.AssemblyProduct("J.A.R.V.I.S.")]
-[assembly:System.Reflection.AssemblyVersion("0.5.0.0")]
-[assembly:System.Reflection.AssemblyFileVersion("0.5.0.0")]
+[assembly:System.Reflection.AssemblyVersion("0.5.1.0")]
+[assembly:System.Reflection.AssemblyFileVersion("0.5.1.0")]
 
 class Protocol {
     public static string Tag(string k, string msg) {
@@ -381,8 +382,11 @@ partial class JarvisPC : Form {
     readonly Tray tray;
     readonly Button toTray = new JarvisButton();
     bool quitting, restoring;
-    public JarvisPC(Tray tray) {
+    public JarvisPC(Tray tray) : this(tray, UpdateFeed.Fetch, tray.NotifyUpdate) { }
+    internal JarvisPC(Tray tray, Func<Task<Version>> checkVersion, Action<Version> notify) {
         this.tray = tray;
+        fetchUpdate = checkVersion;
+        notifyUpdate = notify;
         tray.Attach(this);
         Text = "J.A.R.V.I.S. PC";
         Directory.CreateDirectory(folderPath);
@@ -559,6 +563,7 @@ partial class JarvisPC : Form {
         // Invoke needs a window handle even when the panel has never been shown.
         var handle = Handle;
         BeginInvoke(startupCheck);
+        BeginInvoke(new Action(StartUpdateChecks));
         if (savedAddress != null) {
             tray.Status("Ожидаю домашнюю сеть");
             status.Text = "Ожидаю сохранённую сеть. При смене IP выберите новый адрес.";
@@ -618,6 +623,7 @@ partial class JarvisPC : Form {
             retry.Dispose();
             timer.Dispose();
             hideTimer.Dispose();
+            updateTimer.Dispose();
             if (socket != null)
                 socket.Close();
             Picture(null);
@@ -637,6 +643,7 @@ partial class JarvisPC : Form {
         showCode.Enabled = !countdown && displayed == null && bound != null;
         if (countdown) SelectPage(0);
         foreach (Button button in nav) button.Enabled = !countdown;
+        updateBadge.Enabled = !countdown;
         status.Width = countdown ? 409 : 648;
         MinimizeBox = autoStart.Visible = toTray.Visible = !countdown;
         cancel.Visible = countdown;
@@ -704,8 +711,14 @@ partial class JarvisPC : Form {
                         lastContact = DateTime.Now;
                         if (syncing) {
                             var before = profiles.Revision;
+                            bool confirmed = profiles.Confirmed;
                             response = profiles.Reply(device, msg, command.Substring(5));
                             if (before != profiles.Revision) ProfileChanged();
+                            else if (confirmed != profiles.Confirmed) {
+                                RefreshReceipt();
+                                if (tab == 1 && left == 0 && !edited && status.Text.EndsWith(SyncInstructions()))
+                                    status.Text = "Телефон подтвердил сохранение профиля. Дальше обмен выполняется автоматически.";
+                            }
                             return;
                         }
                         if (command == "PING") {

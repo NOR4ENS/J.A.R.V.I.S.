@@ -8,6 +8,7 @@ import javax.net.ssl.HttpsURLConnection;
 import org.json.*;
 
 final class Brain {
+    private static final String USER_AGENT = "JARVIS/0.5.1";
     static final String ENDPOINT = "https://api.keyruo.com/v1/responses", MODEL = "gpt-6.3-astra";
     static final String[] LEVELS = {"auto", "low", "medium", "high", "xhigh", "default"};
     static final int MAX_ACTIONS = 4, MAX_SAY = 600;
@@ -275,7 +276,7 @@ final class Brain {
             c.setUseCaches(false);
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             c.setRequestProperty("Accept", "application/json");
-            c.setRequestProperty("User-Agent", "JARVIS/0.5.0");
+            c.setRequestProperty("User-Agent", USER_AGENT);
             authorize(c, provider.auth, key);
             if (Provider.ANTHROPIC.equals(provider.format))
                 c.setRequestProperty("anthropic-version", "2023-06-01");
@@ -378,7 +379,7 @@ final class Brain {
             c.setRequestMethod("GET");
             c.setUseCaches(false);
             c.setRequestProperty("Accept", "application/json");
-            c.setRequestProperty("User-Agent", "JARVIS/0.5.0");
+            c.setRequestProperty("User-Agent", USER_AGENT);
             authorize(c, p.auth, key);
             if (Provider.ANTHROPIC.equals(p.format)) c.setRequestProperty("anthropic-version", "2023-06-01");
             int code = c.getResponseCode();

@@ -115,13 +115,14 @@ final class ProfileSync {
             dirty = vault.pending();
         }
         JSONObject remote = send(ip, secret, new JSONObject().put("op", "get")
-            .put("revision", mode == AUTO ? base : ""));
+            .put("revision", mode == AUTO ? base : "").put("saved", mode == AUTO && !dirty));
         String revision = remote.getString("revision");
         boolean push = mode == PUSH || (mode == AUTO && dirty && revision.equals(base));
         // Keep the pending edit's ID even when the user resolves a conflict by
         // pushing. A later automatic poll can then recognize a lost reply.
         String id = mode == PUSH && !dirty ? UUID.randomUUID().toString().replace("-", "") : stamp;
         JSONObject update = null;
+        boolean imported = false;
         synchronized (CloudPrefs.class) {
             if (generation != ticket || !stamp.equals(vault.stamp()) || !secret.equals(CloudPrefs.device(prefs))) throw conflict();
             boolean paired = binding.equals(vault.binding());
@@ -147,8 +148,16 @@ final class ProfileSync {
                     if (confirmed == null) throw new Deletion(mode, binding, stamp, revision);
                 }
                 vault.importProfile(profile, binding, revision);
+                imported = true;
                 Ear.changed = true;
             }
+        }
+        if (imported) {
+            // Send a receipt only after commit. A normal clean poll retries a lost
+            // receipt. Older servers understand this as an ordinary read.
+            try {
+                send(ip, secret, new JSONObject().put("op", "get").put("revision", revision).put("saved", true));
+            } catch (Exception ignored) { }
         }
         if (update != null) {
             JSONObject reply = send(ip, secret, update);
@@ -158,7 +167,8 @@ final class ProfileSync {
                 vault.acknowledge(binding, id);
             }
         }
-        return "Синхронизировано · " + new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT)
+        return (imported ? "Синхронизировано · Сохранено на телефоне · " : "Синхронизировано · ")
+            + new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT)
             .format(new java.util.Date());
     }
 }

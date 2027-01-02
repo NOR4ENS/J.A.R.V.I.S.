@@ -136,7 +136,7 @@ static class ProviderApi {
         request.ReadWriteTimeout = request.Timeout;
         request.Method = catalog ? "GET" : "POST";
         request.Accept = "application/json";
-        request.UserAgent = "JARVIS/0.5.0";
+        request.UserAgent = "JARVIS/" + UpdateFeed.Installed;
         request.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
         string method = p.Method();
         if (method == "bearer") request.Headers["Authorization"] = "Bearer " + p.key;

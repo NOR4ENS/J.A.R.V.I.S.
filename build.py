@@ -44,7 +44,7 @@ def windows(temp, test=False):
     options = ['/main:TestPC', TEST / 'TestPC.cs'] if test else ['/target:winexe']
     icon = ROOT / 'windows/Jarvis.ico'
     notice = ROOT / 'licenses/QRCoder-MIT.txt'
-    run(csc, '/nologo', '/codepage:65001', '/r:System.Management.dll', '/r:System.Security.dll', '/r:System.Web.Extensions.dll', '/r:Microsoft.CSharp.dll', f'/r:{qr}',
+    run(csc, '/nologo', '/codepage:65001', '/r:System.Management.dll', '/r:System.Net.Http.dll', '/r:System.Security.dll', '/r:System.Web.Extensions.dll', '/r:Microsoft.CSharp.dll', f'/r:{qr}',
         '/optimize+', f'/win32icon:{icon}', f'/resource:{icon},Jarvis.ico',
         f'/resource:{qr},QRCoder.dll', f'/resource:{notice},QRCoder-MIT.txt',
         f'/out:{exe}', *options, *sorted((ROOT / 'windows').glob('*.cs')))

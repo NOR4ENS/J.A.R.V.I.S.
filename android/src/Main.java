@@ -19,6 +19,8 @@ public class Main extends Activity {
     SharedPreferences p;
     final Handler h = new Handler(Looper.getMainLooper());
     Dashboard screen;
+    Updates updates;
+    private final Runnable showUpdates = () -> screen.showUpdates();
     String picked = "";
     TextView picker, removeSound;
     private AlertDialog activeDialog;
@@ -180,6 +182,7 @@ public class Main extends Activity {
         super.onResume();
         visible = true;
         screen.resume();
+        updates.subscribe(showUpdates);
         tick.run();
         syncTick.run();
         checkPC.run();
@@ -187,6 +190,7 @@ public class Main extends Activity {
 
     public void onPause() {
         visible = false;
+        updates.unsubscribe(showUpdates);
         if (editor != null) editor.mask();
         h.removeCallbacks(syncTick);
         h.removeCallbacks(checkPC);
@@ -197,6 +201,7 @@ public class Main extends Activity {
     public void onCreate(Bundle b) {
         super.onCreate(b);
         p = getSharedPreferences("jarvis", 0);
+        if (updates == null) updates = Updates.get(this);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         screen = new Dashboard(this);
@@ -215,6 +220,14 @@ public class Main extends Activity {
 
     public void onBackPressed() {
         if (!screen.back()) super.onBackPressed();
+    }
+
+    void downloadPage() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(Updates.SITE)));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            toast("Откройте в браузере " + Updates.SITE);
+        }
     }
 
     void toggleMic() {

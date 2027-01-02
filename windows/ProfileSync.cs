@@ -14,6 +14,7 @@ sealed class ProfileSync {
     }
     sealed class Update {
         public string op = "", revision = "", change = "", text = "";
+        public bool saved = false;
         public int offset = 0;
         public ApiProfile profile = null;
     }
@@ -25,6 +26,8 @@ sealed class ProfileSync {
     public string Revision { get { return current.revision; } }
     public string Phone { get { return current.phone; } }
     public bool Damaged { get; private set; }
+    // A read request alone is not proof that Android committed the received profile.
+    public bool Confirmed { get; private set; }
     public ProfileSync(string directory) {
         file = Path.Combine(directory, "provider.bin");
         if (!File.Exists(file)) return;
@@ -48,6 +51,7 @@ sealed class ProfileSync {
         if (File.Exists(file)) File.Replace(tmp, file, null);
         else File.Move(tmp, file);
         current = record;
+        Confirmed = false;
         Damaged = false;
     }
     static bool SameProfile(ApiProfile a, ApiProfile b) {
@@ -97,12 +101,17 @@ sealed class ProfileSync {
         var u = json.Deserialize<Update>(payload);
         if (u.op == "voice" || u.op == "audio")
             return Voice.Request(phone, u.op, u.change, u.text, u.offset, out audio);
-        if (u.op == "get") return u.revision == Revision ? "SAME" : "PROFILE";
+        if (u.op == "get") {
+            if (u.revision != Revision) return "PROFILE";
+            if (u.saved) Confirmed = true;
+            return "SAME";
+        }
         if (u.op != "put" || !Regex.IsMatch(u.change, @"\A[a-f0-9]{32}\z")) return "INVALID";
         if (u.change == Revision) return "SAME"; // Lost ACK.
         if (u.revision != Revision) return "CONFLICT";
         if (u.profile != null) u.profile.Validate(false, false);
         Commit(new Record { phone = phone, revision = u.change, profile = u.profile });
+        Confirmed = true; // The phone only uploads its saved copy.
         return "SAVED";
     }
     public string Reply(TrustedPhones.Phone device, string request, string box) {

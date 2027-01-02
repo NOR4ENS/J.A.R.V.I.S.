@@ -15,6 +15,17 @@ partial class JarvisPC {
     readonly Button revealApi = new JarvisButton(), apiTest = new JarvisButton(), getModels = new JarvisButton(),
                     apiSave = new JarvisButton(), apiClear = new JarvisButton(), reload = new JarvisButton();
     readonly HashSet<string> verified = new HashSet<string>();
+    Label syncReceipt;
+    void RefreshReceipt() {
+        syncReceipt.Text = edited ? "Изменения ещё не сохранены"
+            : profiles.Phone == "" ? "Обмен выключен"
+            : profiles.Confirmed ? "Сохранено на телефоне" : "Жду подтверждения телефона";
+        syncReceipt.ForeColor = !edited && profiles.Confirmed ? Accent : Muted;
+    }
+    string SyncInstructions() {
+        string action = profiles.Profile == null ? "Отправить настройки телефона" : "Использовать настройки ПК";
+        return "На Android 0.5.1 откройте «Настройки → Синхронизация API → " + action + "» для первого обмена.";
+    }
     bool filling, edited, contacting;
     string loadedRevision;
     DateTime maskAt;
@@ -59,6 +70,7 @@ partial class JarvisPC {
         RefreshApi();
     }
     void RefreshApi() {
+        RefreshReceipt();
         apiKey.Enabled = revealApi.Enabled = selectAuth.SelectedIndex != 5;
         selectLevel.Enabled = selectFormat.SelectedIndex < 2;
         apiTest.Enabled = getModels.Enabled = !contacting;
@@ -173,8 +185,9 @@ partial class JarvisPC {
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             profiles.Save(p, share, expected);
             LoadProfile();
-            status.Text = share == "" ? "Сохранено на ПК. Обмен с телефонами выключен."
-                : "Сохранено. На телефоне выберите «Настройки → Синхронизация API» для первого обмена.";
+            status.Text = share == "" ? "Сохранено только на ПК. Для обмена выберите телефон в списке и снова нажмите «Сохранить»."
+                : profiles.Confirmed ? "Профиль сохранён на обоих устройствах."
+                : "Сохранено на ПК. " + SyncInstructions();
         } catch (InvalidDataException e) { status.Text = e.Message; }
         catch { status.Text = "Ошибка сохранения. Проверьте хранилище Windows и доступ к папке JarvisPublic."; }
     }
@@ -259,6 +272,8 @@ partial class JarvisPC {
         getModels.Click += (s,e) => QueryApi(true);
         apiTest.Click += (s,e) => QueryApi(false);
         Caption(body, "Синхронизация с телефоном", 20, 274, 355, 24, 13, Muted);
+        syncReceipt = Caption(body, "", 370, 274, 294, 24, 13, Muted);
+        syncReceipt.TextAlign = ContentAlignment.MiddleRight;
         Field(body, sharePhone, 20, 301, 350);
         Add(body, aiOn, 390, 301, 267, 31);
         Caption(body, "Проверка и вопросы могут быть платными. Провайдер получает текст и контекст.", 20, 343, 647, 30, 14, Muted);

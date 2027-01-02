@@ -42,7 +42,7 @@ def main(d):
     source=source.replace('            Activate();', '            if (!SimulatedFocus) Activate();')
     assert 'IPAddress.Loopback,0' in source and 'Serve(IPAddress.Loopback,mask, udp)' in source and 'shutdown.exe' not in source and 'PairCode.ForAddress' not in source and 'LocalApplicationData' not in source
     (d/'Isolated.cs').write_text(source,encoding='utf8')
-    run(csc,'/nologo','/codepage:65001','/r:System.Management.dll','/r:System.Security.dll','/r:System.Web.Extensions.dll','/r:Microsoft.CSharp.dll','/r:QRCoder.dll','/resource:QRCoder.dll,QRCoder.dll',
+    run(csc,'/nologo','/codepage:65001','/r:System.Management.dll','/r:System.Net.Http.dll','/r:System.Security.dll','/r:System.Web.Extensions.dll','/r:Microsoft.CSharp.dll','/r:QRCoder.dll','/resource:QRCoder.dll,QRCoder.dll',
         f"/resource:{root/'windows/Jarvis.ico'},Jarvis.ico",'/target:exe','/main:Loopback','/out:Loopback.exe',root/'tests/Loopback.cs',d/'Isolated.cs',*[f for f in (root/'windows').glob('*.cs') if f.name!='JarvisPC.cs'])
     link=(root/'android/src/Link.java').read_text(encoding='utf8')
     package=link.split(';')[0].split()[-1]

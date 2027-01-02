@@ -17,6 +17,7 @@ class TestPC {
         if (ServicePointManager.SecurityProtocol != SecurityProtocolType.SystemDefault)
             throw new Exception("Provider connections must follow the OS TLS policy");
         Providers();
+        Updates();
         if (!JarvisPC.ListsPort("443,45170-45180",45173) || JarvisPC.ListsPort("45172,45174-45175",45173)
             || !JarvisPC.ListsPort("*",45173) || !JarvisPC.ListsPort("45173",45173))
             throw new Exception("firewall port matching");
@@ -62,6 +63,35 @@ class TestPC {
             "C# catalog, network masks, Java signatures, timestamps and replay checks passed");
     }
 
+    static void Updates() {
+        Version v = UpdateFeed.Parse("0.10.0\n");
+        if (v <= UpdateFeed.Parse("0.9.99") || UpdateFeed.Parse("9999.0.1").Major != 9999 ||
+                UpdateFeed.Installed.Revision != -1) throw new Exception("numeric release ordering");
+        foreach (var invalid in new[] { "", "1.2.3.4", "1.1", "01.2.0", "1.2.10000", "1.2.3\r\n", "3.0.1\n\n",
+                "١.١.١", "v1.2.3", "1.2.3 ", "2.0.0\nhttps://example.org", "1.2.3-rc", new string('9', 4096) }) {
+            try { UpdateFeed.Parse(invalid); throw new Exception("invalid release accepted"); }
+            catch (InvalidDataException) { }
+        }
+        string path = Path.Combine(Directory.GetCurrentDirectory(), "updates.txt");
+        var settings = UpdateSettings.Load(path);
+        var now = DateTime.UtcNow;
+        if (!settings.Due(now) || settings.Available) throw new Exception("first update");
+        settings.LastAttempt = now;
+        settings.Latest = UpdateFeed.Installed;
+        if (settings.Available || !settings.Save(path)) throw new Exception("current version");
+        settings = UpdateSettings.Load(path);
+        if (settings.Due(now.AddDays(1).AddTicks(-1)) || !settings.Due(now.AddDays(1)) ||
+                !settings.Due(now.AddMinutes(-1))) throw new Exception("daily schedule");
+        settings.Automatic = false;
+        settings.Latest = UpdateFeed.Parse("9999.9999.9999");
+        if (!settings.Save(path)) throw new Exception("update preferences");
+        settings = UpdateSettings.Load(path);
+        if (settings.Due(now.AddDays(3)) || !settings.Available) throw new Exception("offline cache");
+        File.WriteAllText(path, "off\n123\nbad-version\n");
+        settings = UpdateSettings.Load(path);
+        if (settings.Automatic || settings.Available) throw new Exception("corrupt cache");
+        Console.WriteLine("C# update feed, cache, automatic interval and opt-out passed");
+    }
     static void Providers() {
         foreach (string format in ApiProfile.Formats) {
             var p = new ApiProfile { format = format, url = "https://example.org", model = "test-01",

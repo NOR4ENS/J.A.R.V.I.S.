@@ -23,6 +23,14 @@ def assemble(tag, pages, repository, output):
     def published(name):
         return subprocess.check_output(['git', 'show', f'{pages}:{tag}/{name}'], cwd=ROOT)
 
+    feed = subprocess.check_output(['git', 'show', f'{pages}:version.txt'], cwd=ROOT)
+    if feed != (version + '\n').encode('ascii'):
+        raise ValueError('Publish the matching version.txt with the downloads')
+    windows = (ROOT / 'windows/JarvisPC.cs').read_text('utf-8')
+    for field in ('AssemblyVersion', 'AssemblyFileVersion'):
+        if f'[assembly:System.Reflection.{field}("{version}.0")]' not in windows:
+            raise ValueError(f'Windows {field} differs from Android version')
+
     # The tag pins the expected bytes independently of any later updates to the website.
     checks = (ROOT / 'docs/SHA256SUMS.txt').read_text('ascii').splitlines()
     if published('SHA256SUMS.txt').decode('ascii').splitlines() != checks:

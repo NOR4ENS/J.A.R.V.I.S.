@@ -138,7 +138,9 @@ partial class JarvisPC {
             PhoneChoices();
             if (!edited) LoadProfile();
             status.Text = profiles.Damaged ? "Не удалось расшифровать профиль. Сохраните заново после проверки."
-                : "Ключ хранится в Windows. Для автообмена выберите телефон и откройте на нём «Настройки → Синхронизация API».";
+                : profiles.Phone != "" && !profiles.Confirmed
+                    ? SyncInstructions()
+                    : "Ключ хранится в Windows. Для автообмена выберите телефон и откройте на нём «Настройки → Синхронизация API».";
         } else if (index == 2) {
             status.Text = autoStart.Checked && SignIn.DisabledByWindows(StartupName)
                 ? "Запуск отключён Windows. Включите JarvisPublicPC в диспетчере задач."
@@ -165,7 +167,7 @@ partial class JarvisPC {
         using (var icon = new Icon(stream, new Size(64,64)))
             Add(rail, new PictureBox { Image = icon.ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom }, 19, 25, 40, 40);
         Caption(rail, "J.A.R.V.I.S.", 67, 24, 126, 28, 21, Ink);
-        Caption(rail, "PC    /    0.5.0", 68, 51, 111, 19, 12, Muted);
+        Caption(rail, "PC    /    " + UpdateFeed.Installed, 68, 51, 111, 19, 12, Muted);
         Caption(rail, "УПРАВЛЕНИЕ", 23, 105, 150, 22, 12, Muted);
         for (int i = 0; i < pages.Length; i++) {
             int index = i;
@@ -220,23 +222,20 @@ partial class JarvisPC {
         Btn(pair, trust, "Доверять этому телефону", 20, 147, 224, 45, true);
         Btn(pair, deny, "Отклонить", 252, 147, 110, 45, false);
         Btn(pair, devicesButton, "Доверенные телефоны", 20, 147, 342, 45, false);
-        var tools = Tile(pages[2], 0, 0, 684, 208);
-        Caption(tools, "Голосовые команды", 24, 18, 620, 34, 20, Ink);
-        Caption(tools, "Выберите приложения для запуска и браузер, в котором будут открываться ссылки YouTube.",
-                24, 58, 630, 54, 15, Muted);
-        Btn(tools, apps, "Программы для запуска", 24, 128, 276, 48, false);
-        Btn(tools, browser, "Браузер и YouTube", 312, 128, 348, 48, false);
-        var boot = Tile(pages[2], 0, 224, 684, 226);
-        Caption(boot, "Запуск Windows", 24, 17, 635, 35, 20, Ink);
+        var tools = Tile(pages[2], 0, 0, 684, 121);
+        Caption(tools, "Голосовые команды", 22, 12, 620, 31, 19, Ink);
+        Btn(tools, apps, "Программы для запуска", 22, 55, 272, 44, false);
+        Btn(tools, browser, "Браузер и YouTube", 306, 55, 356, 44, false);
+        var boot = Tile(pages[2], 0, 135, 684, 121);
+        Caption(boot, "Запуск Windows", 22, 12, 635, 31, 19, Ink);
         autoStart.Text = "Запускать Jarvis PC в трее при входе в Windows";
         autoStart.ForeColor = Ink;
-        Add(boot, autoStart, 24, 61, 635, 36);
-        Caption(boot, "Запись JarvisPublicPC видна в диспетчере задач в разделе «Автозагрузка».",
-                24, 99, 635, 36, 14, Muted);
-        Btn(boot, new JarvisButton(), "Открыть автозагрузку Windows", 24, 152, 312, 45, false).Click += (s,e) => {
+        Add(boot, autoStart, 22, 55, 362, 44);
+        Btn(boot, new JarvisButton(), "Открыть автозагрузку Windows", 390, 55, 272, 44, false).Click += (s,e) => {
             try { System.Diagnostics.Process.Start("ms-settings:startupapps"); }
             catch { status.Text = "Нажмите Ctrl + Shift + Esc и откройте «Автозагрузка». "; }
         };
+        BuildUpdates(rail);
         VoicePage();
         BuildApiPage();
         SelectPage(0);

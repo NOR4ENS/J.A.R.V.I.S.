@@ -77,9 +77,23 @@ public class Loopback {
         expect(exchange(app,ProfileSync.PUSH).contains("Сначала сохраните"));
         ui("profile","model-phone True");
         expect(exchange(app,ProfileSync.PULL).startsWith("Синхронизировано"));
+        ui("receipt","confirmed");
         expect(vault.syncing() && vault.enabled() && vault.has() && !vault.pending());
+        // Read the saved PC profile from fresh preferences before another exchange
+        // can repair a missing field. The simulated device keystore survives.
+        String revision = vault.revision();
+        app = app.restart();
+        vault = new CloudPrefs(app);
+        expect(vault.enabled() && vault.has() && vault.syncing() && !vault.pending());
+        expect(!revision.isEmpty() && revision.equals(vault.revision()));
+        expect(first.equals(CloudPrefs.device(app.getSharedPreferences("jarvis",0))));
         Provider saved = vault.provider();
-        expect("model-phone".equals(saved.model));
+        expect(saved != null && "model-phone".equals(saved.model));
+        expect("secret-fixture".equals(vault.load(saved)));
+        for (String file : new String[]{"jarvis", "keyruo-private"}) {
+            String stored = app.getSharedPreferences(file,0).getAll().toString();
+            expect(!stored.contains("secret-fixture") && !stored.contains(first));
+        }
         String stamp = vault.stamp();
         vault.save(saved,"",true,vault.effort());
         vault.save(saved,"secret-fixture",true,vault.effort());
@@ -99,6 +113,7 @@ public class Loopback {
         ui("profile","model-next True");
         expect(!vault.pending());
         ui("share","shared");
+        ui("receipt","waiting");
         vault.save(saved,"",true,"low");
         expect(exchange(app,ProfileSync.AUTO).contains("Оба устройства"));
         ui("profile","model-pc True");

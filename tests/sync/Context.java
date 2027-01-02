@@ -6,6 +6,11 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class Context {
     public static final int MODE_PRIVATE = 0;
     private final Map<String,SharedPreferences> files = new ConcurrentHashMap<>();
+    public Context restart() {
+        Context restored = new Context();
+        files.forEach((name, prefs) -> restored.files.put(name, prefs.snapshot()));
+        return restored;
+    }
     public Context getApplicationContext() {
         return this;
     }

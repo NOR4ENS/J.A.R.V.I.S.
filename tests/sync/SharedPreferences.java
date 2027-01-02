@@ -5,6 +5,12 @@ import java.util.Map;
 
 public final class SharedPreferences {
     private final Map<String,Object> data = new HashMap<>();
+    synchronized SharedPreferences snapshot() {
+        SharedPreferences restored = new SharedPreferences();
+        // Only committed strings and booleans survive, never an open Editor.
+        restored.data.putAll(data);
+        return restored;
+    }
     public synchronized String getString(String key, String missing) {
         return (String)data.getOrDefault(key, missing);
     }

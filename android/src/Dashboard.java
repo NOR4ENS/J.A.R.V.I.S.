@@ -30,6 +30,8 @@ final class Dashboard {
     private Pulse pulse;
     private TextView mode, state, hint, mic, result, quietStatus, quickPc;
     private TextView pcState, pcDetail, pair, rescan, programs, ai, voice, sync;
+    private TextView updateBanner, updateStatus, checkUpdate, download;
+    private CheckBox automatic;
     private LinearLayout quiet, commands, answer;
     private Switch soft;
     private TextView count, noResults;
@@ -237,6 +239,13 @@ final class Dashboard {
         leading(mode, "dot", MINT, 12);
         mode.setCompoundDrawablePadding(dp(5));
         mode.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+        updateBanner = ui.btn(display, "", v -> ui.downloadPage());
+        updateBanner.setBackground(ui.surface(0xff103033, 15, 0xff236359));
+        updateBanner.setTextColor(MINT);
+        updateBanner.setTextSize(14);
+        updateBanner.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, new Glyph("right", MINT, dp(18)), null);
+        updateBanner.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        updateBanner.setVisibility(GONE);
         if (!sideBySide) gap(page);
         pulse = new Pulse(ui);
         int height = ui.getResources().getConfiguration().screenHeightDp;
@@ -549,6 +558,19 @@ final class Dashboard {
         group(page, "Свободные запросы");
         ai = row(page, "spark", MINT, "Интеллект", "", v -> new Intelligence(ui, ui.p).show());
         sync = row(page, "refresh", SKY, "Синхронизация API", "", v -> ui.syncOptions());
+        group(page, "Обновления");
+        if (ui.updates.supported())
+            ui.line(page, "Установлена версия " + ui.updates.installed, 15, INK, 7).setTypeface(MEDIUM);
+        updateStatus = ui.line(page, "", 14, SUB, 0);
+        updateStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        download = ui.primary(page, "Скачать с сайта", v -> ui.downloadPage());
+        download.setVisibility(GONE);
+        checkUpdate = ui.btn(page, "Проверить обновления", v -> ui.updates.check(true));
+        leading(checkUpdate, "refresh", SKY, 20);
+        automatic = ui.toggle(page, "Проверять при запуске", ui.updates.automatic());
+        automatic.setOnCheckedChangeListener((v, enabled) -> ui.updates.automatic(enabled));
+        ui.line(page, "Запрашивать номер версии с сайта проекта не чаще раза в сутки. Установка вручную.",
+            13, SUB, 0);
         TextView privacy = group(page, "Конфиденциальность");
         leading(privacy, "shield", MINT, 18);
         ui.line(page, "Речь распознаётся на телефоне. Звук с микрофона не сохраняется и не отправляется. "
@@ -556,11 +578,40 @@ final class Dashboard {
         ui.line(page, "Микрофон работает и в фоне. Остановить его можно из уведомления. "
             + "После перезагрузки включите его вручную. На MIUI разрешите работу без ограничений батареи.",
             14, SUB, 8);
-        gap(page);
-        TextView version = ui.line(page, "J.A.R.V.I.S.   /   0.5.0", 12, SUB, 4);
-        version.setTypeface(Typeface.MONOSPACE);
-        version.setGravity(Gravity.CENTER);
-        ui.space(version, 16);
+    }
+
+    void showUpdates() {
+        Updates feed = ui.updates;
+        String version = feed.available();
+        boolean available = !version.isEmpty();
+        updateBanner.setVisibility(available ? VISIBLE : GONE);
+        if (available) updateBanner.setText("Доступна версия " + version + " · Обновить");
+        resizePulse();
+        download.setVisibility(available ? VISIBLE : GONE);
+        automatic.setEnabled(feed.supported());
+        automatic.setChecked(feed.automatic());
+        checkUpdate.setEnabled(feed.supported() && !feed.checking());
+        checkUpdate.setAlpha(checkUpdate.isEnabled() ? 1f : .58f);
+        String message = !feed.supported() ? "Не удалось определить версию приложения."
+            : feed.checking() ? "Проверяю обновления…"
+            : feed.failed() ? "Не удалось проверить обновления. Проверьте интернет и повторите попытку."
+            : available ? "Доступна версия " + version
+            : feed.checked() ? "Установлена последняя версия." : "";
+        if (available && feed.failed() && !feed.checking()) message += "\nРанее найдена версия " + version;
+        updateStatus.setVisibility(message.isEmpty() ? GONE : VISIBLE);
+        updateStatus.setText(message);
+        updateStatus.setTextColor(feed.checking() ? SUB : feed.failed() ? ERROR : available ? MINT : SUB);
+    }
+
+    private void resizePulse() {
+        int height = pulseHeight;
+        if (updateBanner.getVisibility() == VISIBLE) height -= 60;
+        if (!sideBySide && answer.getVisibility() == VISIBLE) height -= 82;
+        height = dp(Math.max(sideBySide ? 74 : 108, height));
+        if (pulse.getLayoutParams().height != height) {
+            pulse.getLayoutParams().height = height;
+            pulse.requestLayout();
+        }
     }
 
     void summaries() {
@@ -609,10 +660,7 @@ final class Dashboard {
             result.setText(last);
             answer.setVisibility(last.isEmpty() ? GONE : VISIBLE);
             // Make room for the reply without pushing the microphone off a short screen.
-            if (!sideBySide) {
-                pulse.getLayoutParams().height = dp(last.isEmpty() ? pulseHeight : Math.max(108, pulseHeight - 82));
-                pulse.requestLayout();
-            }
+            resizePulse();
             if (!last.isEmpty() && pages[HOME].getScrollY() == 0) reveal(answer);
         }
     }

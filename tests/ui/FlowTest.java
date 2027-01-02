@@ -6,7 +6,9 @@ import android.os.Looper;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.*;
 import static org.junit.Assert.*;
 import org.junit.runner.RunWith;
@@ -23,19 +25,45 @@ public class FlowTest {
     ActivityController<Main> ctl;
     Main a;
     View root;
+    Updates updates;
+    android.content.SharedPreferences updatePrefs;
+    final AtomicInteger requests = new AtomicInteger();
+    volatile String release = "0.5.1";
+    volatile CountDownLatch hold;
+    Updates mockUpdates() {
+        return new Updates(updatePrefs, "0.5.1", () -> {
+            requests.incrementAndGet();
+            CountDownLatch latch = hold;
+            if (latch != null && !latch.await(5, TimeUnit.SECONDS)) throw new java.io.IOException();
+            if (release == null) throw new java.io.IOException();
+            return release;
+        });
+    }
+    void awaitCheck() throws InterruptedException {
+        for (int i = 0; updates.checking() && i < 100; i++) {
+            Thread.sleep(10);
+            idle(50);
+        }
+        assertFalse("Check stalled", updates.checking());
+        idle(180);
+    }
     static void idle(int ms) {
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS);
     }
-    @Before public void open() {
+    @Before public void open() throws Exception {
         String q = System.getProperty("qualifiers");
         if (q != null) RuntimeEnvironment.setQualifiers(q);
         String scale = System.getProperty("font");
         if (scale != null) RuntimeEnvironment.setFontScale(Float.parseFloat(scale));
+        updatePrefs = RuntimeEnvironment.getApplication().getSharedPreferences("updates", 0);
+        updates = mockUpdates();
         start(null);
+        awaitCheck();
     }
     void start(Bundle saved) {
         ctl = Robolectric.buildActivity(Main.class);
         a = ctl.get();
+        a.updates = updates;
         a.setTheme(android.R.style.Theme_Material_NoActionBar);
         if (saved == null) ctl.setup();
         else ctl.setup(saved);
@@ -118,6 +146,124 @@ public class FlowTest {
     }
     void assertAllCommands() {
         for (String key: Commands.KEYS) assertNotNull("Missing "+key+" in "+labels(root),find(root,key));
+    }
+    @Test public void updatesAreThrottledAndManualChecksWorkWhenDisabled() throws Exception {
+        assertEquals(1, requests.get());
+        assertTrue(updates.automatic());
+        tap("Настройки");
+        assertNotNull(find(root,"Установлена версия 0.5.1"));
+        assertNotNull(find(root,"Установлена последняя версия."));
+        assertNull(find(root,"Скачать с сайта"));
+        long last = updatePrefs.getLong("attempt", 0);
+        assertFalse(Updates.due(last + 86399999L, last));
+        assertTrue(Updates.due(last + 86400000L, last));
+        assertTrue(Updates.due(last - 1, last));
+        recreate();
+        assertEquals(1, requests.get());
+        tap("Проверять при запуске");
+        updatePrefs.edit().remove("attempt").apply();
+        updates = mockUpdates();
+        recreate();
+        assertFalse(updates.automatic());
+        assertFalse(updates.checking());
+        assertEquals(1, requests.get());
+        release = "0.10.0";
+        tap("Проверить обновления");
+        awaitCheck();
+        assertEquals(2, requests.get());
+        assertNotNull(find(root,"Доступна версия 0.10.0"));
+        tap("Скачать с сайта");
+        var intent = Shadows.shadowOf(a).getNextStartedActivity();
+        assertEquals(android.content.Intent.ACTION_VIEW, intent.getAction());
+        assertEquals("https://nor4ens.github.io/J.A.R.V.I.S./", intent.getDataString());
+        assertFalse(updates.automatic());
+    }
+    @Test public void updateSurvivesRotationAndFailedRefresh() throws Exception {
+        tap("Настройки");
+        hold = new CountDownLatch(1);
+        release = "0.5.2";
+        tap("Проверить обновления");
+        try {
+            recreate();
+            assertFalse(find(root,"Проверить обновления").isEnabled());
+            assertNotNull(find(root,"Проверяю обновления…"));
+            updates.check(true);
+        } finally {
+            hold.countDown();
+        }
+        awaitCheck();
+        assertEquals(2, requests.get());
+        assertNotNull(find(root,"Скачать с сайта"));
+        tap("Главная");
+        String banner = "Доступна версия 0.5.2 · Обновить";
+        View button = find(root,banner);
+        assertTrue(button.getGlobalVisibleRect(new android.graphics.Rect()));
+        assertTrue(button.getHeight() >= a.dp(48));
+        assertTrue(find(root,"Включить микрофон").getGlobalVisibleRect(new android.graphics.Rect()));
+        tap(banner);
+        assertEquals(Updates.SITE, Shadows.shadowOf(a).getNextStartedActivity().getDataString());
+        release = null;
+        tap("Настройки");
+        tap("Проверить обновления");
+        awaitCheck();
+        updates = mockUpdates();
+        recreate();
+        assertTrue(labels(root).contains("Не удалось проверить обновления"));
+        assertNotNull(find(root,"Скачать с сайта"));
+        assertTrue(find(root,"Проверить обновления").isEnabled());
+        assertEquals(3, requests.get());
+        tap("Главная");
+        assertNotNull(find(root,banner));
+        release = "0.4.99";
+        updatePrefs.edit().remove("attempt").apply();
+        recreate();
+        awaitCheck();
+        assertEquals(4, requests.get());
+        assertNull(find(root,banner));
+        tap("Настройки");
+        assertNull(find(root,"Скачать с сайта"));
+        assertNotNull(find(root,"Установлена последняя версия."));
+    }
+    static class Feed extends javax.net.ssl.HttpsURLConnection {
+        final String reply;
+        final int status;
+        boolean closed;
+        Feed(int status, String reply) throws Exception {
+            super(new java.net.URL("https://nor4ens.github.io/J.A.R.V.I.S./version.txt"));
+            this.status = status;
+            this.reply = reply;
+        }
+        public int getResponseCode() { return status; }
+        public java.io.InputStream getInputStream() {
+            return new java.io.ByteArrayInputStream(reply.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        public void connect() { }
+        public void disconnect() { closed = true; }
+        public boolean usingProxy() { return false; }
+        public String getCipherSuite() { return null; }
+        public java.security.cert.Certificate[] getLocalCertificates() { return null; }
+        public java.security.cert.Certificate[] getServerCertificates() { return null; }
+    }
+    @Test public void feedAcceptsOnlySmallNumericReleases() throws Exception {
+        Feed valid = new Feed(200, "9999.9999.9999\n");
+        assertEquals("9999.9999.9999", Updates.read(valid));
+        assertTrue(valid.closed);
+        assertFalse(valid.getInstanceFollowRedirects());
+        assertFalse(valid.getUseCaches());
+        assertFalse(valid.getDoOutput());
+        assertTrue(valid.getConnectTimeout() > 0 && valid.getReadTimeout() > 0);
+        assertNull(valid.getRequestProperty("Authorization"));
+        assertEquals("0.0.0", Updates.read(new Feed(200, "0.0.0")));
+        assertEquals(999999999999L, Updates.number("9999.9999.9999"));
+        for (String bad : List.of("", "0.1.2\n\n", "0.1.2\r\n", "0.5.02", "1.0.0 ", "version=9.9.9",
+                "١.٢.٣", "v1.0.1", "10000.0.0", "1.2", "0.5.2-beta", "1.2.3\nhttps://example.invalid",
+                "5".repeat(33))) {
+            Feed rejected = new Feed(200, bad);
+            assertThrows(java.io.IOException.class, () -> Updates.read(rejected));
+            assertTrue(rejected.closed);
+        }
+        for (int status : new int[]{204, 302, 404, 500})
+            assertThrows(java.io.IOException.class, () -> Updates.read(new Feed(status, "0.5.2")));
     }
     @Test public void busySyncReportsBackOnMainThread() throws Exception {
         var field = ProfileSync.class.getDeclaredField("busy");
