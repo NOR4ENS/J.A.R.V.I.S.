@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.GeneralSecurityException;
 import java.util.Base64;
+import java.util.Map;
 import java.util.UUID;
 import java.util.Arrays;
 import org.json.JSONObject;
@@ -118,6 +119,23 @@ final class CloudPrefs {
         return data.edit().putString(STAMP, UUID.randomUUID().toString().replace("-", ""))
             .putBoolean(DIRTY, syncing());
     }
+    // Call under the profile lock. Android publishes edits to memory before
+    // commit() reports disk failure. A later poll must not acknowledge that copy.
+    private void commitProfile(SharedPreferences.Editor next) throws Brain.Failure {
+        Map<String, ?> before = data.getAll();
+        if (next.commit()) return;
+        SharedPreferences.Editor restore = data.edit();
+        for (String name : new String[] {STAMP, REV, BINDING, DIRTY, ENABLED, EFFORT,
+                FORMAT, URL, MODEL, AUTH, EXACT, SEALED, SCOPE}) {
+            Object value = before.get(name);
+            if (value instanceof Boolean) restore.putBoolean(name, (Boolean)value);
+            else if (value instanceof String) restore.putString(name, (String)value);
+            else restore.remove(name);
+        }
+        // Even if storage is still full, restore the last good in-memory state.
+        restore.commit();
+        throw new Brain.Failure("Не удалось записать профиль на телефоне. Проверьте свободное место и повторите.");
+    }
     void save(Provider provider, String input, boolean enabled, String effort) throws Exception {
         write(provider, input, enabled, effort, null, null);
     }
@@ -165,15 +183,13 @@ final class CloudPrefs {
                 next.remove(SEALED).remove(SCOPE);
             else
                 next.putString(SEALED, seal(provider, value)).putString(SCOPE, provider.scope);
-            if (!next.commit())
-                throw new GeneralSecurityException("Could not save provider");
+            commitProfile(next);
         }
     }
 
     void clear() throws Exception {
         synchronized (CloudPrefs.class) {
-            if (!edit().remove(SEALED).remove(SCOPE).putBoolean(ENABLED, false).commit())
-                throw new GeneralSecurityException("Could not remove credential");
+            commitProfile(edit().remove(SEALED).remove(SCOPE).putBoolean(ENABLED, false));
             KeyStore store = KeyStore.getInstance("AndroidKeyStore");
             store.load(null);
             if (store.containsAlias(ALIAS))
@@ -201,8 +217,9 @@ final class CloudPrefs {
         }
     }
     void acknowledge(String binding, String revision) throws Exception {
-        if (!data.edit().putString(BINDING, binding).putString(REV, revision).putBoolean(DIRTY, false).commit())
-            throw new GeneralSecurityException();
+        synchronized (CloudPrefs.class) {
+            commitProfile(data.edit().putString(BINDING, binding).putString(REV, revision).putBoolean(DIRTY, false));
+        }
     }
 
     private static final String DEVICE = "Jarvis.Device.v1";

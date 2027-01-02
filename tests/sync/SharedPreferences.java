@@ -5,10 +5,13 @@ import java.util.Map;
 
 public final class SharedPreferences {
     private final Map<String,Object> data = new HashMap<>();
+    private final Map<String,Object> disk = new HashMap<>();
+    private boolean failNext;
+    public synchronized void failNextCommit() { failNext = true; }
     synchronized SharedPreferences snapshot() {
         SharedPreferences restored = new SharedPreferences();
-        // Only committed strings and booleans survive, never an open Editor.
-        restored.data.putAll(data);
+        restored.data.putAll(disk);
+        restored.disk.putAll(disk);
         return restored;
     }
     public synchronized String getString(String key, String missing) {
@@ -34,6 +37,13 @@ public final class SharedPreferences {
                     if (v == null) data.remove(k);
                     else data.put(k, v);
                 });
+                // Like Android, make changes visible to readers before the disk write.
+                if (failNext) {
+                    failNext = false;
+                    return false;
+                }
+                disk.clear();
+                disk.putAll(data);
             }
             return true;
         }

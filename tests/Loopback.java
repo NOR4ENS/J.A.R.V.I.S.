@@ -76,6 +76,12 @@ public class Loopback {
         expect(!vault.syncing());
         expect(exchange(app,ProfileSync.PUSH).contains("Сначала сохраните"));
         ui("profile","model-phone True");
+        ui("resave","unchanged");
+        ui("receipt","waiting");
+        app.getSharedPreferences("keyruo-private",0).failNextCommit();
+        expect(exchange(app,ProfileSync.PULL).contains("свободное место"));
+        ui("receipt","waiting");
+        expect(!vault.syncing() && !vault.has() && vault.provider() == null);
         expect(exchange(app,ProfileSync.PULL).startsWith("Синхронизировано"));
         ui("receipt","confirmed");
         expect(vault.syncing() && vault.enabled() && vault.has() && !vault.pending());
@@ -131,8 +137,23 @@ public class Loopback {
         expect(exchange(app,ProfileSync.AUTO).startsWith("Синхронизировано"));
         ui("profile","model-phone False");
         ui("share","shared");
+        ui("receipt","waiting");
+        String previous = vault.revision();
+        app.getSharedPreferences("keyruo-private",0).failNextCommit();
+        expect(exchange(app,ProfileSync.AUTO).contains("свободное место"));
+        ui("receipt","waiting");
+        expect(previous.equals(vault.revision()) && !vault.has() && !vault.pending());
+        expect("model-phone".equals(new CloudPrefs(app.restart()).provider().model));
         expect(exchange(app,ProfileSync.AUTO).startsWith("Синхронизировано"));
+        ui("receipt","confirmed");
         expect(vault.provider().model.equals("model-pc") && vault.load(saved).equals("secret-fixture"));
+        app.getSharedPreferences("keyruo-private",0).failNextCommit();
+        try {
+            vault.clear();
+            throw new AssertionError("Failed deletion reported success");
+        } catch (Brain.Failure expected) {
+            expect(vault.enabled() && !vault.pending() && vault.load(saved).equals("secret-fixture"));
+        }
         ProfileSync.Deletion[] prompt = new ProfileSync.Deletion[1];
         ui("empty","empty");
         vault.save(same,"",true,"medium");
