@@ -4,7 +4,7 @@ const pen=canvas.getContext('2d');
 const tau=Math.PI*2;
 const motion=matchMedia('(prefers-reduced-motion: reduce)');
 const buttons=[...document.querySelectorAll('[data-audio]')];
-const replies={listen:'Слушаю, сэр.',boot:'Отправил сигнал включения, сэр.',ok:'Выполняю, сэр.',low:'Тихий режим включён.',fine:'Все системы в норме, сэр.'};
+const replies={listen:'Слушаю, сэр.',boot:'Отправил сигнал включения, сэр.',ok:'Выполняю, сэр.',low:'Тихий режим включён.',fine:'Все системы в норме, сэр.',online:'Компьютер на связи, сэр.'};
 let current=null,visible=true,frame=0,last=0;
 function draw(t){
   pen.setTransform(1,0,0,1,500,500);
