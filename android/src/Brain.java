@@ -9,7 +9,7 @@ import org.json.*;
 
 final class Brain {
     static final String ENDPOINT = "https://api.keyruo.com/v1/responses", MODEL = "gpt-6.3-astra";
-    static final String[] LEVELS = {"auto", "low", "medium", "high", "xhigh"};
+    static final String[] LEVELS = {"auto", "low", "medium", "high", "xhigh", "default"};
     static final int MAX_ACTIONS = 4, MAX_SAY = 600;
     private static final String INSTRUCTIONS =
         "Ты J.A.R.V.I.S., русскоязычный голосовой помощник. Вход: JSON с полями speech (последняя реплика), "
@@ -74,58 +74,114 @@ final class Brain {
             end--;
         return value.substring(0, end).trim();
     }
-    static JSONObject body(String setting, String speech, List<String> recent, boolean allowActions)
-        throws JSONException {
+    private static JSONObject message(String role, String text) throws JSONException {
+        return new JSONObject().put("role", role).put("content", text);
+    }
+    private static JSONObject geminiContent(String text) throws JSONException {
+        return new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", text)));
+    }
+    static JSONObject body(Provider provider, String route, String speech, List<String> recent,
+        boolean allowActions) throws JSONException, Failure {
         JSONObject input =
             new JSONObject().put("speech", cleanSpeech(speech, 1200)).put("allow_actions", allowActions);
         JSONArray context = new JSONArray();
         int start = Math.max(0, recent.size() - 8);
         for (int i = start; i < recent.size(); i++) context.put(cleanSpeech(recent.get(i), MAX_SAY));
         input.put("recent", context);
-        return new JSONObject()
-            .put("model", MODEL)
-            .put("instructions", INSTRUCTIONS)
-            .put("input", input.toString())
-            .put("store", false)
-            .put("reasoning", new JSONObject().put("effort", effort(setting, speech)))
-            .put("max_output_tokens", effort(setting, speech).endsWith("high") ? 6500 : 2400);
+        String text = input.toString();
+        if (Provider.GEMINI.equals(provider.format)) {
+            // generateContent selects the model in the URL.
+            return new JSONObject()
+                .put("systemInstruction", geminiContent(INSTRUCTIONS))
+                .put("contents", new JSONArray().put(geminiContent(text).put("role", "user")));
+        }
+        JSONObject packet = new JSONObject().put("model", provider.model);
+        if (Provider.ANTHROPIC.equals(provider.format))
+            return packet.put("system", INSTRUCTIONS)
+                .put("messages", new JSONArray().put(message("user", text)))
+                .put("max_tokens", 2400);
+        if (Provider.CHAT.equals(provider.format)) {
+            packet.put("messages", new JSONArray().put(message("system", INSTRUCTIONS))
+                .put(message("user", text)));
+            if (!"default".equals(route))
+                packet.put("reasoning_effort", route);
+            return packet;
+        }
+        if (!Provider.RESPONSES.equals(provider.format))
+            throw new Failure("Выберите поддерживаемый формат API.");
+        packet.put("instructions", INSTRUCTIONS).put("input", text).put("store", false);
+        if (!"default".equals(route))
+            packet.put("reasoning", new JSONObject().put("effort", route))
+                .put("max_output_tokens", route.endsWith("high") ? 6500 : 2400);
+        return packet;
     }
-    static String output(JSONObject data) throws JSONException, Failure {
-        String status = data.optString("status", "");
-        if (!status.isEmpty() && !status.equals("completed"))
-            throw new Failure("Keyruo не завершил ответ ("
-                + (status.equals("incomplete") ? "лимит ответа" : "сбой") + ").");
-        if (data.optJSONObject("error") != null)
-            throw new Failure("Keyruo вернул ошибку.");
-        String direct = data.optString("output_text", "");
-        if (!direct.trim().isEmpty() && !direct.equals("null"))
-            return direct;
-        JSONArray array = data.optJSONArray("output");
+    private static String parts(JSONArray content, String textType) throws JSONException, Failure {
         StringBuilder out = new StringBuilder();
-        for (int i = 0; array != null && i < array.length(); i++) {
-            JSONObject message = array.optJSONObject(i);
-            if (message == null || !"message".equals(message.optString("type")))
+        for (int i = 0; i < content.length(); i++) {
+            JSONObject part = content.getJSONObject(i);
+            if ("refusal".equals(part.optString("type")))
+                throw new Failure("Модель не смогла ответить на этот запрос.");
+            if (part.optBoolean("thought", false))
                 continue;
-            JSONArray content = message.optJSONArray("content");
-            if (content == null)
-                continue;
-            for (int j = 0; j < content.length(); j++) {
-                JSONObject part = content.optJSONObject(j);
-                if (part == null)
-                    continue;
-                if ("refusal".equals(part.optString("type")))
-                    throw new Failure("Модель не смогла ответить на этот запрос.");
-                if ("output_text".equals(part.optString("type")) && part.opt("text") instanceof String)
-                    out.append(part.getString("text"));
+            if ((textType == null || textType.equals(part.optString("type")))
+                && part.opt("text") instanceof String)
+                out.append(part.getString("text"));
+        }
+        return out.toString();
+    }
+    private static void finished(JSONObject item, String field, String expected) throws Failure {
+        // Some compatible servers omit finish metadata. Never act on a known partial response.
+        if (item.has(field) && !expected.equals(item.opt(field)))
+            throw new Failure("Модель не завершила ответ. Уточните запрос или выберите другую модель.");
+    }
+    static String output(String format, JSONObject data) throws JSONException, Failure {
+        if (!data.isNull("error"))
+            throw new Failure("Провайдер вернул ошибку.");
+        if (Provider.CHAT.equals(format)) {
+            JSONObject choice = data.getJSONArray("choices").getJSONObject(0);
+            finished(choice, "finish_reason", "stop");
+            JSONObject answer = choice.getJSONObject("message");
+            if (!answer.isNull("refusal") && !answer.optString("refusal").isEmpty())
+                throw new Failure("Модель не смогла ответить на этот запрос.");
+            if (answer.opt("content") instanceof String)
+                return answer.getString("content");
+            return parts(answer.getJSONArray("content"), "text");
+        }
+        if (Provider.ANTHROPIC.equals(format)) {
+            finished(data, "stop_reason", "end_turn");
+            return parts(data.getJSONArray("content"), "text");
+        }
+        if (Provider.GEMINI.equals(format)) {
+            JSONObject feedback = data.optJSONObject("promptFeedback");
+            if (feedback != null && !feedback.isNull("blockReason"))
+                throw new Failure("Модель не смогла ответить на этот запрос.");
+            JSONObject candidate = data.getJSONArray("candidates").getJSONObject(0);
+            finished(candidate, "finishReason", "STOP");
+            return parts(candidate.getJSONObject("content").getJSONArray("parts"), null);
+        }
+        finished(data, "status", "completed");
+        if (data.opt("output_text") instanceof String && !data.getString("output_text").trim().isEmpty())
+            return data.getString("output_text");
+        JSONArray array = data.getJSONArray("output");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject message = array.getJSONObject(i);
+            if ("message".equals(message.optString("type"))) {
+                finished(message, "status", "completed");
+                out.append(parts(message.getJSONArray("content"), "output_text"));
             }
         }
-        if (out.toString().trim().isEmpty())
-            throw new Failure("Keyruo вернул пустой ответ.");
         return out.toString();
     }
     static Result parse(JSONObject response, boolean allowActions, long elapsed)
         throws JSONException, Failure {
-        String raw = output(response).trim();
+        return parse(Provider.RESPONSES, response, allowActions, elapsed);
+    }
+    static Result parse(String format, JSONObject response, boolean allowActions, long elapsed)
+        throws JSONException, Failure {
+        String raw = output(format, response).trim();
+        if (raw.isEmpty())
+            throw new Failure("Модель вернула пустой ответ.");
         String fence = "```";
         if (raw.length() >= 10 && raw.startsWith(fence + "json") && raw.endsWith(fence))
             raw = raw.substring(7, raw.length() - 3).trim();
@@ -162,7 +218,7 @@ final class Brain {
         return new Result(say, list, elapsed);
     }
     static boolean validKey(String key) {
-        return key != null && key.length() >= 8 && key.length() <= 1024 && key.matches("[!-~]+");
+        return key != null && !key.isEmpty() && key.length() <= 1024 && key.matches("[!-~]+");
     }
     static byte[] read(InputStream source, int limit) throws IOException {
         try (InputStream in = source; ByteArrayOutputStream b = new ByteArrayOutputStream()) {
@@ -170,25 +226,47 @@ final class Brain {
             int n;
             while ((n = in.read(buf)) != -1) {
                 if (b.size() + n > limit)
-                    throw new Failure("Ответ Keyruo слишком большой.");
+                    throw new Failure("Ответ провайдера слишком большой.");
                 b.write(buf, 0, n);
             }
             return b.toByteArray();
         }
     }
-    static Result request(String key, String level, String speech, List<String> recent, boolean allowActions)
-        throws Exception {
-        return request((HttpsURLConnection) new URL(ENDPOINT).openConnection(), key, level, speech, recent,
-            allowActions);
-    }
-    // Production creates a fixed HTTPS connection. The overload lets tests exercise the request locally.
-    static Result request(HttpsURLConnection c, String key, String level, String speech, List<String> recent,
-        boolean allowActions) throws Exception {
+    private static void authorize(HttpsURLConnection c, String auth, String key) throws Failure {
+        if (Provider.NONE.equals(auth))
+            return;
         if (!validKey(key))
             throw new Failure("Добавьте API-ключ в настройках интеллекта.");
+        if (Provider.BEARER.equals(auth))
+            c.setRequestProperty("Authorization", "Bearer " + key);
+        else if (Provider.X_API_KEY.equals(auth))
+            c.setRequestProperty("x-api-key", key);
+        else if (Provider.API_KEY.equals(auth))
+            c.setRequestProperty("api-key", key);
+        else if (Provider.GOOGLE_KEY.equals(auth))
+            c.setRequestProperty("x-goog-api-key", key);
+        else
+            throw new Failure("Выберите способ авторизации API.");
+    }
+    static Result request(Provider provider, String key, String level, String speech, List<String> recent,
+        boolean allowActions) throws Exception {
+        HttpsURLConnection c = (HttpsURLConnection) new URL(provider.endpoint).openConnection();
+        return request(c, provider, key, level, speech, recent, allowActions);
+    }
+
+    // Fixtures exercise the complete transport without sending requests to a live provider.
+    static Result request(HttpsURLConnection c, String key, String level, String speech, List<String> recent,
+        boolean allowActions) throws Exception {
+        return request(c, Provider.defaults(), key, level, speech, recent, allowActions);
+    }
+    static Result request(HttpsURLConnection c, Provider provider, String key, String level, String speech,
+        List<String> recent, boolean allowActions) throws Exception {
         long start = System.nanoTime();
-        String route = effort(level, speech);
+        String route = Provider.supportsEffort(provider.format)
+            ? effort(level, speech) : "default";
         try {
+            if (!provider.endpoint.equals(c.getURL().toExternalForm()))
+                throw new Failure("Адрес запроса не соответствует настройкам API.");
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(8000);
             c.setReadTimeout(route.equals("xhigh") ? 105000 : route.equals("high") ? 70000 : 40000);
@@ -197,36 +275,48 @@ final class Brain {
             c.setUseCaches(false);
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             c.setRequestProperty("Accept", "application/json");
-            c.setRequestProperty("User-Agent", "JARVIS/0.4.0");
-            c.setRequestProperty("Authorization", "Bearer " + key);
-            byte[] data =
-                body(level, speech, recent, allowActions).toString().getBytes(StandardCharsets.UTF_8);
+            c.setRequestProperty("User-Agent", "JARVIS/0.4.3");
+            authorize(c, provider.auth, key);
+            if (Provider.ANTHROPIC.equals(provider.format))
+                c.setRequestProperty("anthropic-version", "2023-06-01");
+            byte[] data = body(provider, route, speech, recent, allowActions)
+                .toString().getBytes(StandardCharsets.UTF_8);
             c.setFixedLengthStreamingMode(data.length);
             try (OutputStream out = c.getOutputStream()) {
                 out.write(data);
             }
             int code = c.getResponseCode();
+            if (code >= 300 && code < 400)
+                throw new Failure("Провайдер перенаправляет запрос. Укажите конечный адрес API.");
+            if (code == 400 || code == 422)
+                throw new Failure("Проверьте формат API, модель и поддержку выбранного уровня мышления.");
             if (code == 401 || code == 403)
-                throw new Failure("Keyruo отклонил ключ или доступ к модели. Проверьте ключ и права API.");
+                throw new Failure("Проверьте API-ключ, способ авторизации и доступ к модели.");
             if (code == 402)
-                throw new Failure("Keyruo просит проверить баланс.");
+                throw new Failure("Проверьте баланс у провайдера.");
+            if (code == 404 || code == 405)
+                throw new Failure("Проверьте адрес API, формат и название модели.");
             if (code == 429)
-                throw new Failure("Keyruo ограничил число запросов. Попробуйте позже.");
+                throw new Failure("Провайдер ограничил число запросов. Попробуйте позже.");
             if (code < 200 || code >= 300)
-                throw new Failure("Keyruo вернул HTTP " + code + ".");
+                throw new Failure("Провайдер вернул HTTP " + code + ".");
             try {
-                return parse(
+                return parse(provider.format,
                     new JSONObject(new String(read(c.getInputStream(), 128 * 1024), StandardCharsets.UTF_8)),
                     allowActions, (System.nanoTime() - start) / 1_000_000L);
             } catch (JSONException e) {
-                throw new Failure("Keyruo вернул ответ в неизвестном формате.");
+                throw new Failure("Не удалось разобрать ответ. Проверьте формат API и выбранную модель.");
             }
         } catch (java.net.SocketTimeoutException e) {
-            throw new Failure("Keyruo не ответил вовремя.");
+            throw new Failure("Провайдер не ответил вовремя.");
         } catch (javax.net.ssl.SSLException e) {
-            throw new Failure("Не удалось подтвердить защищённое соединение с Keyruo.");
+            throw new Failure("Не удалось подтвердить защищённое соединение с провайдером.");
         } catch (java.net.UnknownHostException | java.net.ConnectException e) {
-            throw new Failure("Не удалось подключиться к Keyruo. Проверьте интернет.");
+            throw new Failure("Проверьте адрес API и подключение к сети.");
+        } catch (Failure e) {
+            throw e;
+        } catch (IOException e) {
+            throw new Failure("Не удалось получить ответ от провайдера.");
         } finally {
             c.disconnect();
         }

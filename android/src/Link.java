@@ -68,6 +68,19 @@ class Link {
         return "OK".equals(request(ip, key, off ? "OFF" : "PING"));
     }
 
+    enum Connection { UNPAIRED, ONLINE, NO_REPLY }
+    static Connection checkPC(String ip, String key) {
+        if (key.length() != 64)
+            return Connection.UNPAIRED;
+        try {
+            if (contact(ip, key, false))
+                return Connection.ONLINE;
+        } catch (Exception ignored) {
+            // Only a verified reply to this PING counts as success.
+        }
+        return Connection.NO_REPLY;
+    }
+
     private static byte[] exchange(String ip, String msg, int timeout) throws Exception {
         try (DatagramSocket s = new DatagramSocket()) {
             s.connect(local(ip), 45173);

@@ -42,8 +42,10 @@ def windows(temp, test=False):
         qr.write_bytes(lib.read('lib/net40/QRCoder.dll'))
     exe = temp / ('TestPC.exe' if test else 'JarvisPC.exe')
     options = ['/main:TestPC', TEST / 'TestPC.cs'] if test else ['/target:winexe']
+    icon = ROOT / 'windows/Jarvis.ico'
     notice = ROOT / 'licenses/QRCoder-MIT.txt'
     run(csc, '/nologo', '/codepage:65001', '/r:System.Security.dll', '/r:System.Web.Extensions.dll', '/r:Microsoft.CSharp.dll', f'/r:{qr}',
+        '/optimize+', f'/win32icon:{icon}', f'/resource:{icon},Jarvis.ico',
         f'/resource:{qr},QRCoder.dll', f'/resource:{notice},QRCoder-MIT.txt',
         f'/out:{exe}', *options, *sorted((ROOT / 'windows').glob('*.cs')))
     # The portable binary must be able to load QRCoder without a sidecar DLL.
@@ -58,7 +60,7 @@ def tests(temp):
     java = java_bin()
     zxing = fetch('zxing.jar')
     cp = f"{zxing};{fetch('android-json.jar')}"
-    run(java / 'javac.exe', '-encoding', 'UTF-8', '-cp', cp, '-d', temp, SRC / 'Brain.java',
+    run(java / 'javac.exe', '-encoding', 'UTF-8', '-cp', cp, '-d', temp, SRC / 'Brain.java', SRC / 'Provider.java',
         SRC / 'Link.java', SRC / 'Commands.java', SRC / 'Router.java', SRC / 'SpeechMatch.java', SRC / 'PcAction.java', *sorted(TEST.glob('*.java')))
 
     def invoke(cls, *args):
@@ -77,7 +79,7 @@ def tests(temp):
 def voices():
     phrases = json.loads((VOICE / 'phrases.json').read_text('utf-8'))
     numbers = {f'n{i}' for i in range(60)}
-    prompts = set('listen boot low high fine hello no offline pair ask cancel sleep off ok time exact specs missing'.split())
+    prompts = set('listen boot low high fine hello no online offline pair ask cancel sleep off ok time exact specs missing'.split())
     if phrases.keys() != numbers | prompts:
         raise ValueError('Unexpected or missing voice IDs')
     clips = [VOICE / 'default' / f'{name}.wav' for name in phrases]

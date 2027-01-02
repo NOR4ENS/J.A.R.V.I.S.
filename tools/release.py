@@ -30,7 +30,7 @@ def check_source(names):
         path = ROOT / name
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
             raise ValueError(f'Unexpected source entry: {name}')
-        if name in audio or name == 'docs/windows.png':
+        if name in audio or name in {'docs/android.png', 'docs/windows.png', 'windows/Jarvis.ico'}:
             continue
         if (path.suffix.lower() not in {'.md', '.py', '.json', '.java', '.cs', '.js', '.svg', '.xml', '.yml', '.yaml'}
                 and name not in {'.gitattributes', '.gitignore', 'voice/requirements.txt',

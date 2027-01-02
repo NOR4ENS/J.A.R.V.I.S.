@@ -30,7 +30,7 @@ public class Loopback {
         ui("approve", phone.code);
         String token = phone.poll(ip, master);
         expect(token.length() == 64 && token.equals(phone.poll(ip, master)));
-        expect(Link.contact(ip, token, false));
+        expect(Link.checkPC(ip, token) == Link.Connection.ONLINE);
         return token;
     }
     public static void main(String[] argv) throws Exception {
@@ -56,20 +56,24 @@ public class Loopback {
             String first = tokens.get(0), second = tokens.get(1);
             if (argv[0].equals("restart")) {
                 ui("count", "2");
-                expect(Link.contact(ip, first, false));
-                expect(Link.contact(ip, second, false));
+                expect(Link.checkPC(ip, first) == Link.Connection.ONLINE);
+                expect(Link.checkPC(ip, second) == Link.Connection.ONLINE);
+                ui("hidden", "hidden");
                 String catalog = Link.request(ip, first, "LIST");
                 expect(!catalog.contains("browser|") && catalog.contains("notepad|Блокнот"));
                 for (String cmd : new String[] {"OPEN:browser", "DO:browser", "DO:youtube",
                          PcAction.make("youtube_play", "факты о лифтах").wire(), "OPEN:unknown"})
                     expect("UNAVAILABLE".equals(Link.request(ip, first, cmd)));
                 expect("MISSING".equals(Link.request(ip, first, "DO:back")));
+                // The fixture replaces the system shutdown program with a nonexistent path.
+                expect(Link.contact(ip, first, true));
+                ui("countdown", "cancelled");
                 ui("revoke", "revoked");
             }
             ui("count", "1");
-            blocked(first);
+            expect(Link.checkPC(ip, first) == Link.Connection.NO_REPLY);
             blocked(master);
-            expect(Link.contact(ip, second, false));
+            expect(Link.checkPC(ip, second) == Link.Connection.ONLINE);
         }
     }
 }

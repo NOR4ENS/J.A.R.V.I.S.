@@ -3,17 +3,28 @@ import java.util.*;
 
 /** Pure local command routing. A match returns a saved scenario key, never an executable path. */
 final class Commands {
+    // Action IDs are persisted in user scenarios. Only append new ones.
+    static final int CHECK_PC = 11;
     static final String[] KEYS = {"включи компьютер", "включи комп", "тихий режим", "сколько времени",
         "который час", "как дела", "я пришёл", "я спать", "выключи компьютер", "выключи комп",
         "ты знаешь в чём дело", "ночной режим", "спокойной ночи", "открой стим", "открой проводник",
         "какой мой комп", "открой браузер", "открой телеграм", "открой блокнот", "открой калькулятор",
-        "открой голосовой чат"};
-    static final int[] ACTIONS = {0, 0, 1, 2, 2, 5, 4, 8, 3, 3, 6, 1, 8, 9, 9, 10, 9, 9, 9, 9, 9};
+        "открой голосовой чат", "связь"};
+    static final int[] ACTIONS = {0, 0, 1, 2, 2, 5, 4, 8, 3, 3, 6, 1, 8, 9, 9, 10, 9, 9, 9, 9, 9, CHECK_PC};
     static final String[] APP_IDS = {
         "steam", "files", "", "browser", "telegram", "notepad", "calc", "discord"};
     static String app(String key) {
         int i = Arrays.asList(KEYS).indexOf(key) - 13;
-        return i >= 0 ? APP_IDS[i] : "";
+        return i >= 0 && i < APP_IDS.length ? APP_IDS[i] : "";
+    }
+
+    static Map<String, Integer> actions(Map<String, ?> saved) {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        for (int i = 0; i < KEYS.length; i++) map.put(KEYS[i], ACTIONS[i]);
+        for (Map.Entry<String, ?> entry : saved.entrySet())
+            if (entry.getKey().startsWith("cmd/") && entry.getValue() instanceof Integer)
+                map.put(entry.getKey().substring(4), (Integer) entry.getValue());
+        return map;
     }
 
     // Similar-sounding alternatives let the recognizer reject near misses. Only one word activates the mic.
@@ -23,6 +34,8 @@ final class Commands {
     static final String[] CONFIRM = {
         "подтверждаю", "отмена", "не подтверждаю", "нет", "отмени", "отменить", "не надо", "стоп", "[unk]"};
     static final String[] EXTRA = {"диск си", "диск цэ", "диск с", "диск ди", "диск дэ", "диск де", "диск е",
+        "проверь связь", "проверка связи", "проверить связь", "связь с компьютером", "связь с пк",
+        "проверь связь с компом", "проверь связь с пэ ка", "есть ли связь", "компьютер на связи",
         "диск эф", "диск ф", "открой диск си", "открой диск дэ", "открой локальный диск", "браузер",
         "проводник", "загрузки", "рабочий стол", "документы", "назад", "папку", "отбой", "спасибо всё",
         "ютуб", "открой ютуб", "на ютубе", "перемотай", "на весь экран", "другое видео", "продолжи видео",
@@ -112,6 +125,9 @@ final class Commands {
             result = KEYS[7];
         else if (s.equals("режим тишины") || s.equals("переключи тихий режим"))
             result = KEYS[2];
+        else if (s.matches("(?:(?:проверь |проверить |есть (?:ли )?)?связь|проверка связи)"
+                     + "(?: с (?:компьютером|компом|пк|пэ ка))?|связь есть|(?:компьютер|комп|пк|пэ ка) на связи"))
+            result = "связь";
         else if (s.matches("(какой|что за|какой у меня|что у меня за|про) (комп|компьютер|пк)|какое у меня "
                      + "железо|железо|(?:какие у меня )?характеристики(?: (?:моего "
                      + ")?(?:компа|компьютера|пк))?"))

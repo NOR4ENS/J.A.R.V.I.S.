@@ -137,6 +137,12 @@ static class NativeHost {
                     if (reply["id"] != id || !ValidStatus(reply["status"]))
                         return;
                     Send(pipe, reply["status"]);
+                    // Disconnect can discard a reply before a busy client reads it.
+                    try {
+                        pipe.WaitForPipeDrain();
+                    } catch (IOException) {
+                        // A client that timed out may already have closed its end.
+                    }
                     read = Task.Run(() => Receive(input));
                 } finally {
                     if (pipe.IsConnected)

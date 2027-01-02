@@ -15,24 +15,19 @@ import org.json.*;
 import org.vosk.*;
 public class Ear extends Service {
     static volatile boolean running;
-    static volatile String status = "Микрофон выключен", last = "Скажите «Джарвис» и дождитесь ответа";
+    static volatile float level;
+    static volatile String status = "Микрофон выключен", last = "";
     static final String[] labels = {"Включить ПК", "Тихий режим • переключить", "Назвать время",
         "Выключить ПК с подтверждением", "Приветствие и запуск ПК", "Ответить «Как дела?»",
         "Ответить «Выполняю, сэр»", "Только мой звук", "Пожелать спокойной ночи и выключить ПК",
-        "Открыть программу на ПК", "Назвать характеристики ПК"};
+        "Открыть программу на ПК", "Назвать характеристики ПК", "Проверить связь с ПК"};
     static final String[] defaults = Commands.KEYS;
     static String norm(String s) {
         return Commands.norm(s);
     }
 
     static Map<String, Integer> actions(SharedPreferences p) {
-        Map<String, Integer> map = new LinkedHashMap<>();
-        int[] a = Commands.ACTIONS;
-        for (int i = 0; i < a.length; i++) map.put(defaults[i], a[i]);
-        for (String k : p.getAll().keySet())
-            if (k.startsWith("cmd/"))
-                map.put(k.substring(4), p.getInt(k, 6));
-        return map;
+        return Commands.actions(p.getAll());
     }
 
     static String supported(Model model, String s) {
@@ -277,25 +272,35 @@ public class Ear extends Service {
         return false;
     }
     boolean askBrain(String heard, ArrayDeque<String> recent) throws Exception {
-        if (!p.getBoolean(CloudPrefs.ENABLED, false))
-            return false;
-        String level = p.getString(CloudPrefs.EFFORT, "auto");
-        String effort = Brain.effort(level, heard);
-        status = "Думаю · " + effort;
         String result;
         try {
-            String key;
+            String key, level;
+            Provider provider;
             try {
-                key = new CloudPrefs(this).load();
+                CloudPrefs cloud = new CloudPrefs(this);
+                synchronized (CloudPrefs.class) {
+                    if (!cloud.enabled() || done || changed)
+                        return false;
+                    provider = cloud.provider();
+                    if (provider == null)
+                        return false;
+                    key = cloud.load(provider);
+                    level = cloud.effort();
+                }
             } catch (Exception e) {
-                throw new Brain.Failure("Введите API-ключ заново в настройках интеллекта.");
+                throw new Brain.Failure("Заполните адрес API, модель и ключ в настройках интеллекта.");
             }
+            if (done || changed)
+                return true;
+            String effort = Provider.supportsEffort(provider.format) ? Brain.effort(level, heard) : "default";
+            String detail = "default".equals(effort) ? "" : " · " + effort;
+            status = "Думаю" + detail;
             Brain.Result answer = Brain.request(
-                key, level, heard, new ArrayList<>(recent), PcAction.wantsAction(heard, !recent.isEmpty()));
+                provider, key, level, heard, new ArrayList<>(recent), PcAction.wantsAction(heard, !recent.isEmpty()));
             if (done || changed)
                 return true;
             remember(recent, "Пользователь: " + heard);
-            String delay = String.format(Locale.ROOT, "%.1f с · %s", answer.elapsedMs / 1000.0, effort);
+            String delay = String.format(Locale.ROOT, "%.1f с", answer.elapsedMs / 1000.0) + detail;
             if (!answer.actions.isEmpty()) {
                 status = "Выполняю на ПК…";
                 for (PcAction action : answer.actions) {
@@ -328,7 +333,7 @@ public class Ear extends Service {
         } catch (InterruptedException e) {
             throw e;
         } catch (Exception e) {
-            result = "Не удалось обработать запрос Keyruo.";
+            result = "Не удалось обработать запрос провайдера.";
         }
         if (!done && !changed) {
             last = result;
@@ -348,7 +353,23 @@ public class Ear extends Service {
             clock();
         if (done)
             return;
-        if (action == 9) {
+        if (action == Commands.CHECK_PC) {
+            status = "Проверяю связь с ПК…";
+            Link.Connection connection = Link.checkPC(p.getString("ip", ""), CloudPrefs.device(p));
+            if (connection == Link.Connection.UNPAIRED) {
+                last = "Сначала подключите ПК по QR-коду";
+                say("pair");
+                return;
+            }
+            if (connection != Link.Connection.ONLINE) {
+                last = "ПК не отвечает. Проверьте Wi-Fi и запустите Jarvis PC.";
+                say("offline");
+                return;
+            }
+            last = "ПК на связи";
+            if (custom.isEmpty())
+                say("online");
+        } else if (action == 9) {
             String key = CloudPrefs.device(p);
             if (key.length() != 64) {
                 say("pair");
@@ -482,9 +503,10 @@ public class Ear extends Service {
                 int n = mic.read(audio, 0, audio.length);
                 if (n <= 0)
                     throw new IOException("Микрофон занят");
+                long sum = 0;
+                for (int k = 0; k < n; k++) sum += (long) audio[k] * audio[k];
+                level = Math.min(1f, (float)Math.sqrt(sum / (double)n) / 1400f);
                 if (mode == 0) {
-                    long sum = 0;
-                    for (int k = 0; k < n; k++) sum += (long) audio[k] * audio[k];
                     if (sum > n * threshold * threshold) {
                         if (tail == 0) {
                             for (int j = count; j > 0; j--) rec.acceptWaveForm(prev[(pos + 4 - j) % 4], 1280);
@@ -543,6 +565,7 @@ public class Ear extends Service {
             }
             return "";
         } finally {
+            level = 0;
             mic.stop();
         }
     }

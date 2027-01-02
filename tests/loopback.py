@@ -31,16 +31,18 @@ def main(d):
         source=source[:source.index(a)]+text+'\n'+source[source.index(b,source.index(a)):]
     swap('static string Key()', 'readonly System.Windows.Forms.Timer retry','''static string Key(){return "1234567890ABCDEFFFFF";}
         static readonly string folderPath=Directory.GetCurrentDirectory();''')
-    swap('static IPAddress MaskFor(', 'public static bool SameNetwork(','''static IPAddress MaskFor(IPAddress ip){return IPAddress.Parse("255.255.255.0");}''')
-    swap('static string Adapter(', 'void Connect(','''static string Adapter(IPAddress ip){return "fixture";}
+    swap('IPAddress MaskFor(', 'public static bool SameNetwork(','''static IPAddress MaskFor(IPAddress ip){return IPAddress.Parse("255.255.255.0");}''')
+    swap('string Adapter(', '[DllImport("kernel32.dll"', '''static string Adapter(IPAddress ip){return "fixture";}
         void RefreshAddresses(){ips.Items.Clear();ips.Items.Add("10.23.45.67");ips.SelectedIndex=0;}''')
     source=re.sub(r'new IPEndPoint\(ip,\s*4517[23]\)', 'new IPEndPoint(IPAddress.Loopback,0)',source)
     source=re.sub(r'Serve\(ip,\s*mask\)', 'Serve(IPAddress.Loopback,mask)',source)
     source=re.sub(r'PairCode\.ForAddress\([^;]+;', '"'+('JRR1' if public else 'JRV1')+'|10.23.45.67|10.23.45.255|02:00:00:00:00:01|"+key;',source)
     source=source.replace('"shutdown.exe"','"forbidden-test-executable.invalid"')
+    source=source.replace('SignIn.Enabled(StartupName)', 'false')
     assert 'IPAddress.Loopback,0' in source and 'Serve(IPAddress.Loopback,mask)' in source and 'shutdown.exe' not in source and 'PairCode.ForAddress' not in source and 'LocalApplicationData' not in source
     (d/'Isolated.cs').write_text(source,encoding='utf8')
-    run(csc,'/nologo','/codepage:65001','/r:System.Security.dll','/r:System.Web.Extensions.dll','/r:Microsoft.CSharp.dll','/r:QRCoder.dll','/resource:QRCoder.dll,QRCoder.dll','/target:exe','/main:Loopback','/out:Loopback.exe',root/'tests/Loopback.cs',d/'Isolated.cs',*[f for f in (root/'windows').glob('*.cs') if f.name!='JarvisPC.cs'])
+    run(csc,'/nologo','/codepage:65001','/r:System.Security.dll','/r:System.Web.Extensions.dll','/r:Microsoft.CSharp.dll','/r:QRCoder.dll','/resource:QRCoder.dll,QRCoder.dll',
+        f"/resource:{root/'windows/Jarvis.ico'},Jarvis.ico",'/target:exe','/main:Loopback','/out:Loopback.exe',root/'tests/Loopback.cs',d/'Isolated.cs',*[f for f in (root/'windows').glob('*.cs') if f.name!='JarvisPC.cs'])
     link=(root/'android/src/Link.java').read_text(encoding='utf8')
     package=link.split(';')[0].split()[-1]
     link=re.sub(r's\.connect\(local\(ip\),\s*4517[23]\);','s.connect(InetAddress.getByName("127.0.0.1"),Integer.getInteger("port"));',link)
@@ -52,7 +54,7 @@ def main(d):
         zxing=build.fetch('zxing.jar')
         run(java/'javac.exe','--release',8,'-encoding','UTF-8','-cp',str(d)+os.pathsep+str(zxing),'-d',d,root/'android/src/Commands.java',root/'tests/TestJarvis.java')
     for mode in ('first','restart','revoked'):
-        with subprocess.Popen([str(d/'Loopback.exe')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,cwd=d,creationflags=subprocess.CREATE_NO_WINDOW) as pc:
+        with subprocess.Popen([str(d/'Loopback.exe'),mode],stdin=subprocess.PIPE,stdout=subprocess.PIPE,cwd=d,creationflags=subprocess.CREATE_NO_WINDOW) as pc:
             try:
                 port=int(pc.stdout.readline().strip())
                 with subprocess.Popen([str(java/'java.exe'),'-Dport='+str(port),'-cp',str(d),package+'.Loopback',mode],cwd=d,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as phone:

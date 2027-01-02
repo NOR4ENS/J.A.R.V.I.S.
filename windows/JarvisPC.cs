@@ -8,13 +8,14 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 
 [assembly:System.Reflection.AssemblyTitle("J.A.R.V.I.S. PC")]
 [assembly:System.Reflection.AssemblyProduct("J.A.R.V.I.S.")]
-[assembly:System.Reflection.AssemblyVersion("0.4.0.0")]
-[assembly:System.Reflection.AssemblyFileVersion("0.4.0.0")]
+[assembly:System.Reflection.AssemblyVersion("0.4.1.0")]
+[assembly:System.Reflection.AssemblyFileVersion("0.4.1.0")]
 
 class Protocol {
     public static string Tag(string k, string msg) {
@@ -99,8 +100,16 @@ class JarvisPC : Form {
 
     static readonly string folderPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "JarvisPublic");
-    readonly System.Windows.Forms.Timer retry = new System.Windows.Forms.Timer { Interval = 5000 };
-    readonly Programs programs;
+    readonly System.Windows.Forms.Timer retry = new System.Windows.Forms.Timer { Interval = 1000 };
+    // A background startup and a PING need neither application nor browser discovery.
+    Programs programList;
+    Programs programs {
+        get { return programList ?? (programList = new Programs(folderPath)); }
+    }
+    DesktopActions desktop;
+    DesktopActions actions {
+        get { return desktop ?? (desktop = new DesktopActions(programs)); }
+    }
     readonly ComboBox ips = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly Button enable = new JarvisButton { Text = "Разрешить связь", BackColor = Color.Aquamarine,
                                                 ForeColor = Color.Black, FlatStyle = FlatStyle.Flat };
@@ -108,13 +117,10 @@ class JarvisPC : Form {
     readonly Button showCode =
         new JarvisButton { Text = "Показать QR-код", Enabled = false, FlatStyle = FlatStyle.Flat };
     IPAddress bound;
-    static IPAddress MaskFor(IPAddress ip) {
-        foreach (var net in NetworkInterface.GetAllNetworkInterfaces())
-            if (net.OperationalStatus == OperationalStatus.Up)
-                foreach (var ua in net.GetIPProperties().UnicastAddresses)
-                    if (ip.Equals(ua.Address))
-                        return ua.IPv4Mask;
-        throw new InvalidOperationException("Выбранный адаптер недоступен");
+    readonly Dictionary<IPAddress, Tuple<string, IPAddress>> networks =
+        new Dictionary<IPAddress, Tuple<string, IPAddress>>();
+    IPAddress MaskFor(IPAddress ip) {
+        return networks[ip].Item2;
     }
 
     public static bool SameNetwork(IPAddress remote, IPAddress local, IPAddress mask) {
@@ -130,44 +136,55 @@ class JarvisPC : Form {
     }
 
     string savedAddress, savedAdapter;
-    static string Adapter(IPAddress ip) {
-        foreach (var net in NetworkInterface.GetAllNetworkInterfaces())
-            if (net.OperationalStatus == OperationalStatus.Up)
-                foreach (var ua in net.GetIPProperties().UnicastAddresses)
-                    if (ip.Equals(ua.Address))
-                        return net.Id;
-        return null;
+    string Adapter(IPAddress ip) {
+        return networks.ContainsKey(ip) ? networks[ip].Item1 : null;
     }
 
     void RefreshAddresses() {
         var prev = ips.SelectedItem as string;
-        ips.Items.Clear();
+        networks.Clear();
         foreach (var net in NetworkInterface.GetAllNetworkInterfaces())
-            if (net.OperationalStatus == OperationalStatus.Up)
+            if (net.OperationalStatus == OperationalStatus.Up &&
+                net.GetPhysicalAddress().GetAddressBytes().Length == 6)
                 foreach (var item in net.GetIPProperties().UnicastAddresses) {
-                    if (item.Address.AddressFamily != AddressFamily.InterNetwork ||
-                        net.GetPhysicalAddress().GetAddressBytes().Length != 6)
+                    if (item.Address.AddressFamily != AddressFamily.InterNetwork || item.IPv4Mask == null ||
+                        item.IPv4Mask.Equals(IPAddress.Any))
                         continue;
                     var b = item.Address.GetAddressBytes();
                     if (b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] < 32) ||
                         (b[0] == 192 && b[1] == 168))
-                        ips.Items.Add(item.Address.ToString());
+                        networks[item.Address] = Tuple.Create(net.Id, item.IPv4Mask);
                 }
+        ips.Items.Clear();
+        foreach (var ip in networks.Keys)
+            ips.Items.Add(ip.ToString());
         if (ips.Items.Count > 0)
             ips.SelectedIndex = Math.Max(0, ips.Items.IndexOf(prev ?? savedAddress ?? ""));
     }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+    const uint HandleFlagInherit = 1;
 
     void Connect(IPAddress ip, bool automatic) {
         if (socket != null)
             return;
         try {
+            if (!automatic)
+                RefreshAddresses();
             var adapter = Adapter(ip);
             if (adapter == null || !ips.Items.Contains(ip.ToString()) ||
-                (automatic && !String.Equals(adapter, savedAdapter, StringComparison.OrdinalIgnoreCase)))
+                (automatic && !String.Equals(adapter, savedAdapter, StringComparison.OrdinalIgnoreCase))) {
+                if (!automatic)
+                    status.Text = "Адрес недоступен. Выберите действующую домашнюю сеть.";
                 return;
+            }
             var mask = MaskFor(ip);
             var udp = new UdpClient(AddressFamily.InterNetwork);
             try {
+                // On .NET Framework a launched app can otherwise keep our port bound after we exit.
+                if (!SetHandleInformation(udp.Client.Handle, HandleFlagInherit, 0))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
                 udp.ExclusiveAddressUse = true;
                 udp.Client.Bind(new IPEndPoint(ip, 45173));
             } catch {
@@ -180,8 +197,6 @@ class JarvisPC : Form {
             ips.SelectedItem = ip.ToString();
             enable.Enabled = false;
             ips.Enabled = false;
-            Preview();
-            enable.Enabled = false;
             enable.Text = "Связь разрешена";
             netState.Text = "●   Приём команд включён";
             netState.ForeColor = Accent;
@@ -190,8 +205,18 @@ class JarvisPC : Form {
                               : "На Android нажмите «Подключить по QR-коду». Затем сверьте код на обоих " +
                                 "устройствах и подтвердите телефон здесь.";
             new Thread(new ThreadStart(() => Serve(ip, mask))) { IsBackground = true }.Start();
+            tray.Status("Приём команд включён");
+            Preview();
             if (!automatic)
                 File.WriteAllLines(Path.Combine(folderPath, "network.txt"), new[] { ip.ToString(), adapter });
+        } catch (SocketException ex) {
+            if (ex.SocketErrorCode == SocketError.AddressAlreadyInUse ||
+                ex.SocketErrorCode == SocketError.AccessDenied) {
+                tray.Status("Порт связи недоступен");
+                status.Text = "Порт связи занят или недоступен. Проверьте, не запущена ли другая копия Jarvis PC.";
+            } else {
+                status.Text = ex.Message;
+            }
         } catch (Exception ex) {
             status.Text = ex.Message;
         }
@@ -200,7 +225,12 @@ class JarvisPC : Form {
     void RestoreNetwork() {
         if (closed || socket != null)
             return;
-        RefreshAddresses();
+        try {
+            RefreshAddresses();
+        } catch (NetworkInformationException) {
+            status.Text = "Ожидаю подключения к домашней сети.";
+            return;
+        }
         IPAddress ip;
         if (IPAddress.TryParse(savedAddress, out ip))
             Connect(ip, true);
@@ -214,7 +244,6 @@ class JarvisPC : Form {
     readonly CheckBox check = new CheckBox { Text = "Показать" };
     readonly System.Windows.Forms.Timer hideTimer = new System.Windows.Forms.Timer { Interval = 1000 };
     readonly TrustedPhones phones;
-    readonly DesktopActions actions;
     string qrData;
     int reveal, keySeconds;
     DateTime hideAt, keyHideAt;
@@ -258,18 +287,26 @@ class JarvisPC : Form {
             Picture(PairCode.Cover(qrData));
     }
     void Preview() {
+        if (!Visible)
+            return;
         HideCode();
         check.Checked = false;
-        Picture(null);
-        qrData = null;
         showCode.Enabled = false;
-        if (ips.SelectedItem == null)
+        if (ips.SelectedItem == null) {
+            qrData = null;
+            Picture(null);
             return;
+        }
         try {
-            qrData = PairCode.ForAddress(IPAddress.Parse((string)ips.SelectedItem), key);
-            Picture(PairCode.Cover(qrData));
+            string data = PairCode.ForAddress(IPAddress.Parse((string)ips.SelectedItem), key);
+            if (data != qrData) {
+                Picture(PairCode.Cover(data));
+                qrData = data;
+            }
             showCode.Enabled = socket != null && left == 0;
         } catch (Exception err) {
+            qrData = null;
+            Picture(null);
             status.Text = err.Message;
         }
     }
@@ -340,7 +377,12 @@ class JarvisPC : Form {
             d.ShowDialog(this);
         }
     }
-    public JarvisPC(bool startup) {
+    readonly Tray tray;
+    readonly Button toTray = new JarvisButton();
+    bool quitting, restoring;
+    public JarvisPC(Tray tray) {
+        this.tray = tray;
+        tray.Attach(this);
         Text = "J.A.R.V.I.S. PC";
         Font = new Font("Segoe UI", 10);
         AutoScaleMode = AutoScaleMode.None;
@@ -350,8 +392,6 @@ class JarvisPC : Form {
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         Directory.CreateDirectory(folderPath);
-        programs = new Programs(folderPath);
-        actions = new DesktopActions(programs);
         phones = new TrustedPhones(folderPath);
         key = Key();
         string file = Path.Combine(folderPath, "network.txt");
@@ -362,7 +402,7 @@ class JarvisPC : Form {
                 savedAdapter = rows[1];
             }
         }
-        Caption("J.A.R.V.I.S.   /   ПК   0.4", 24, 11, 310, 36, 15, Accent);
+        Caption("J.A.R.V.I.S.   /   ПК   0.4.1", 24, 11, 310, 36, 15, Accent);
         netState.Text = "Связь выключена";
         netState.TextAlign = ContentAlignment.MiddleRight;
         netState.ForeColor = Muted;
@@ -440,7 +480,7 @@ class JarvisPC : Form {
                 status.Text = err.Message;
             }
         };
-        Btn(browser, "Браузер и YouTube   ·   " + programs.Browser.Label, 288, 396, 376, 43, false);
+        Btn(browser, "Браузер и YouTube", 288, 396, 376, 43, false);
         browser.AutoEllipsis = true;
         browser.Click += (s, e) => {
             try {
@@ -452,24 +492,36 @@ class JarvisPC : Form {
         };
         Place(status, 24, 450, 640, 57);
         status.TextAlign = ContentAlignment.MiddleLeft;
-        status.Text = "Выберите IP домашней сети и разрешите связь один раз. Чтобы принимать команды, " +
-                      "оставьте программу открытой.";
+        status.Text = "Выберите домашнюю сеть и разрешите связь один раз. После закрытия окна " +
+                      "программа продолжит работать в трее.";
         Btn(cancel, "Отменить выключение", 24, 511, 640, 40, false);
         cancel.Enabled = false;
         cancel.Visible = false;
-        autoStart.Text = "Запускать при входе в Windows";
+        autoStart.Text = "Запускать в трее при входе в Windows";
         autoStart.ForeColor = Muted;
-        Place(autoStart, 24, 516, 348, 30);
-        try {
-            autoStart.Checked = StartupEnabled();
-        } catch {
-            autoStart.Enabled = false;
-        }
+        Place(autoStart, 24, 516, 380, 30);
+        Btn(toTray, "Скрыть в трей", 464, 511, 200, 40, false);
+        toTray.Click += (s, e) => HidePanel();
+        autoStart.Enabled = false;
+        Shown += async (s, e) => {
+            try {
+                browser.Text = "Браузер и YouTube   ·   " + programs.Browser.Label;
+                bool active = await System.Threading.Tasks.Task.Run(() => SignIn.Enabled(StartupName));
+                if (!closed) {
+                    autoStart.Checked = active;
+                    autoStart.Enabled = true;
+                }
+            } catch (Exception err) {
+                if (!closed && left == 0 && displayed == null)
+                    status.Text = err.Message;
+            }
+        };
         autoStart.Click += (s, e) => {
             try {
-                SetStartup(autoStart.Checked);
-                status.Text = autoStart.Checked ? "При входе в Windows программа запустится свёрнутой."
-                                                : "Автозапуск этой версии отключён.";
+                bool scheduled = SignIn.Set(StartupName, autoStart.Checked);
+                status.Text = !autoStart.Checked ? "Автозапуск этой версии отключён."
+                    : scheduled ? "Быстрый запуск в трее при входе в Windows включён."
+                                : "Запуск в трее включён через автозагрузку Windows. Возможна задержка.";
             } catch (Exception ex) {
                 autoStart.Checked = !autoStart.Checked;
                 status.Text = ex.Message;
@@ -512,8 +564,6 @@ class JarvisPC : Form {
             }
         };
         hideTimer.Start();
-        RefreshAddresses();
-        Preview();
         ips.DropDown += (s, e) => RefreshAddresses();
         ips.SelectedIndexChanged += (s, e) => Preview();
         enable.Click += (s, e) => {
@@ -522,44 +572,91 @@ class JarvisPC : Form {
             else
                 status.Text = "Нет локального IPv4. Проверьте подключение и откройте список ещё раз.";
         };
-        if (savedAddress != null) {
-            if (startup)
-                WindowState = FormWindowState.Minimized;
-            status.Text = "Ожидаю сохранённую сеть. При смене IP выберите новый адрес.";
-            retry.Tick += (s, e) => RestoreNetwork();
-            Shown += (s, e) => {
-                retry.Start();
-                RestoreNetwork();
-            };
-        }
-        FormClosing += (s, e) => {
-            closed = true;
-            retry.Stop();
-            timer.Stop();
-            hideTimer.Stop();
-            if (socket != null)
-                socket.Close();
-            Picture(null);
+        VisibleChanged += (s, e) => {
+            // The saved adapter may have come online while the panel was hidden.
+            if (Visible)
+                Preview();
         };
+        Resize += (s, e) => {
+            if (!restoring && WindowState == FormWindowState.Minimized && CanHide)
+                HidePanel();
+        };
+        FormClosing += (s, e) => {
+            if (!quitting && e.CloseReason == CloseReason.UserClosing) {
+                e.Cancel = true;
+                HidePanel();
+            }
+        };
+        FormClosed += (s, e) => Application.ExitThread();
     }
     readonly CheckBox autoStart = new CheckBox();
     const string StartupName = "JarvisPublicPC";
-    const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    static string StartupCommand() {
-        return "\"" + Application.ExecutablePath + "\" --startup";
-    }
-    static bool StartupEnabled() {
-        using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(StartupKey)) return k != null &&
-            String.Equals(k.GetValue(StartupName) as string, StartupCommand(),
-                          StringComparison.OrdinalIgnoreCase);
-    }
-    static void SetStartup(bool enabled) {
-        using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(StartupKey)) {
-            if (enabled)
-                k.SetValue(StartupName, StartupCommand());
-            else if (StartupEnabled())
-                k.DeleteValue(StartupName, false);
+    public void Start(bool startup, bool show) {
+        // Invoke needs a window handle even when the panel has never been shown.
+        var handle = Handle;
+        if (savedAddress != null) {
+            tray.Status("Ожидаю домашнюю сеть");
+            status.Text = "Ожидаю сохранённую сеть. При смене IP выберите новый адрес.";
+            int tries = 0;
+            retry.Tick += (s, e) => {
+                if (++tries == 30)
+                    retry.Interval = 5000;
+                RestoreNetwork();
+            };
+            retry.Start();
+            RestoreNetwork();
+        } else {
+            tray.Status("Нужна настройка связи");
+            RefreshAddresses();
         }
+        if (show || (!startup && savedAddress == null))
+            ShowPanel();
+    }
+    public bool CanHide {
+        get { return Enabled && left == 0 && !quitting; }
+    }
+    public void HidePanel() {
+        if (!CanHide)
+            return;
+        HideCode();
+        check.Checked = false;
+        Hide();
+    }
+    public void ShowPanel() {
+        if (closed || quitting)
+            return;
+        foreach (Form d in OwnedForms)
+            if (d.Modal && d.Visible) {
+                d.Activate();
+                return;
+            }
+        // Show() can briefly restore the previous minimized state and dispatch Resize.
+        restoring = true;
+        try {
+            if (!Visible)
+                Show();
+            if (WindowState == FormWindowState.Minimized)
+                WindowState = FormWindowState.Normal;
+            Activate();
+        } finally {
+            restoring = false;
+        }
+    }
+    public void Quit() {
+        quitting = true;
+        Close();
+    }
+    protected override void Dispose(bool disposing) {
+        if (disposing && !closed) {
+            closed = true;
+            retry.Dispose();
+            timer.Dispose();
+            hideTimer.Dispose();
+            if (socket != null)
+                socket.Close();
+            Picture(null);
+        }
+        base.Dispose(disposing);
     }
     void LockControls(bool countdown) {
         if (countdown) {
@@ -571,7 +668,7 @@ class JarvisPC : Form {
         }
         trust.Enabled = deny.Enabled = devicesButton.Enabled = apps.Enabled = browser.Enabled =
             check.Enabled = showCode.Enabled = !countdown;
-        autoStart.Visible = !countdown;
+        MinimizeBox = autoStart.Visible = toTray.Visible = !countdown;
         cancel.Visible = countdown;
         TopMost = cancel.Enabled = countdown;
     }
@@ -621,8 +718,7 @@ class JarvisPC : Form {
                         if (displayed != phones.Pending) {
                             RefreshPhones();
                             if (displayed != null) {
-                                if (WindowState == FormWindowState.Minimized)
-                                    WindowState = FormWindowState.Normal;
+                                ShowPanel();
                                 status.Text =
                                     "Новый телефон. Сравните 8 знаков на обоих экранах перед подтверждением.";
                             }
@@ -638,8 +734,11 @@ class JarvisPC : Form {
                             continue;
                         device.Envelope = null;
                         if (command == "PING") {
-                            if (left == 0 && displayed == null)
-                                netState.Text = "●   Последняя связь в " + DateTime.Now.ToString("HH:mm");
+                            if (left == 0 && displayed == null) {
+                                string ping = "Последняя связь в " + DateTime.Now.ToString("HH:mm:ss");
+                                netState.Text = "●   " + ping;
+                                tray.Status(ping);
+                            }
                             return;
                         }
                         if (command == "LIST") {
@@ -679,8 +778,7 @@ class JarvisPC : Form {
                         }
                         left = 30;
                         LockControls(true);
-                        WindowState = FormWindowState.Normal;
-                        Activate();
+                        ShowPanel();
                         ShowTime();
                         timer.Start();
                         return;
@@ -730,18 +828,37 @@ class JarvisPC : Form {
     static void Main(string[] args) {
         if (NativeHost.StartIfNative(args))
             return;
+        bool startup = Array.IndexOf(args, "--startup") >= 0;
         bool created;
-        using (var mutex = new Mutex(true, @"Local\JarvisPublicPC", out created)) {
+        const string instance = @"Local\" + StartupName;
+        using (var open = new EventWaitHandle(false, EventResetMode.AutoReset, instance + ".Open"))
+        using (var mutex = new Mutex(true, instance, out created)) {
             if (!created) {
-                if (args.Length == 0)
-                    MessageBox.Show("Jarvis уже запущен. Откройте окно на панели задач.", "J.A.R.V.I.S. PC");
+                if (!startup)
+                    open.Set();
                 return;
             }
             Dependencies();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try {
-                Application.Run(new JarvisPC(args.Length == 1 && args[0] == "--startup"));
+                using (var tray = new Tray())
+                using (var window = new JarvisPC(tray)) {
+                    window.Start(startup, Array.IndexOf(args, "--show") >= 0);
+                    var listener = ThreadPool.RegisterWaitForSingleObject(open, (state, timedOut) => {
+                        try {
+                            window.BeginInvoke(new Action(window.ShowPanel));
+                        } catch (InvalidOperationException) {
+                            // The user exited while a second launch was being processed.
+                        }
+                    }, null, Timeout.Infinite, false);
+                    try {
+                        // Passing a Form here would force a visible window at sign-in.
+                        Application.Run();
+                    } finally {
+                        listener.Unregister(null);
+                    }
+                }
             } catch (Exception e) {
                 MessageBox.Show(e.Message, "J.A.R.V.I.S. PC");
             }

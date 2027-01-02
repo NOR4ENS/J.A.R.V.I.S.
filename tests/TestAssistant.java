@@ -29,15 +29,63 @@ public class TestAssistant {
         Router r = Router.resolve(phrase, alternative, map);
         check(r.type != Router.Type.PC && r.type != Router.Type.LOCAL, phrase);
     }
+    static void connection() {
+        Map<String, Object> saved = new HashMap<>();
+        saved.put("cmd/открой стим", 6);
+        saved.put("cmd/мой сценарий", 7);
+        saved.put("sound/мой сценарий", "custom");
+        Map<String, Integer> upgraded = Commands.actions(saved);
+        check(upgraded.get("открой стим") == 6 && upgraded.get("мой сценарий") == 7
+                && upgraded.get("связь") == Commands.CHECK_PC && saved.size() == 3,
+            "new default without overwriting existing scenarios");
+        check(Commands.app("связь").isEmpty() && Commands.app("открой голосовой чат").equals("discord"),
+            "editing the connection scenario must not select an application");
+        for (String phrase : new String[] {"связь", "Связь!", "проверка связи", "проверь связь",
+                 "проверить связь", "связь с ПК", "есть ли связь с компом", "проверь связь с пэ ка",
+                 "компьютер на связи?", "проверь пожалуйста связь с компьютером", "связь есть?"}) {
+            Router r = Router.resolve(phrase, "", upgraded);
+            check(r.type == Router.Type.LOCAL && r.phrase.equals("связь")
+                    && upgraded.get(r.phrase) == Commands.CHECK_PC, phrase);
+        }
+        check(Router.resolve("проверь связь вспышка", "проверь связь с пэ ка", upgraded).type
+                == Router.Type.LOCAL, "Vosk split ПК");
+        check(Router.resolve("связь стыка", "связь с пэ ка", upgraded).type == Router.Type.LOCAL,
+            "Vosk split ПК, short form");
+        check(Router.resolve("проверка связи с пайка", "проверка связи с пэ ка", upgraded).type
+                == Router.Type.LOCAL, "Vosk split ПК, genitive");
+        check(Router.resolve("пока на связи", "пк на связи", upgraded).type == Router.Type.LOCAL,
+            "Vosk split ПК, prefix");
+        negative("проверь связь вспышка", "");
+        for (String phrase : new String[] {"не проверяй связь", "сотовая связь", "связи нет",
+                 "проверь связь и выключи компьютер", "связь с интернетом"})
+            negative(phrase, "связь");
+        saved.put("cmd/связь", 0);
+        saved.put("cmd/проверка связи", 5);
+        Map<String, Integer> overrides = Commands.actions(saved);
+        check(overrides.get("связь") == 0
+                && Router.resolve("проверка связи", "", overrides).phrase.equals("проверка связи"),
+            "respect existing custom phrases");
+        check(Router.resolve("проверь связь", "", overrides).type != Router.Type.LOCAL,
+            "new aliases cannot activate an old custom action");
+        check(Link.checkPC("", "") == Link.Connection.UNPAIRED, "unpaired");
+        check(Link.checkPC("", String.join("", Collections.nCopies(64, "A"))) == Link.Connection.NO_REPLY,
+            "missing address");
+    }
     static class Fixture extends HttpsURLConnection {
         int code;
         String reply;
         ByteArrayOutputStream sent = new ByteArrayOutputStream();
         boolean ended;
         Fixture(int code, String response) throws Exception {
-            super(new URL(Brain.ENDPOINT));
+            this(Provider.defaults(), code, response);
+        }
+        Fixture(Provider provider, int code, String response) throws Exception {
+            super(new URL(provider.endpoint));
             this.code = code;
             reply = response;
+        }
+        JSONObject packet() throws Exception {
+            return new JSONObject(sent.toString("UTF-8"));
         }
         public String getCipherSuite() {
             return "fixture";
@@ -81,6 +129,193 @@ public class TestAssistant {
         } catch (Brain.Failure | JSONException expected) {
             checks++;
         }
+    }
+    static JSONObject chat(Object content, String finish) throws Exception {
+        return new JSONObject().put("choices", new JSONArray().put(new JSONObject()
+            .put("finish_reason", finish)
+            .put("message", new JSONObject().put("role", "assistant").put("content", content))));
+    }
+    static JSONObject text(String s) throws Exception {
+        return new JSONObject().put("type", "text").put("text", s);
+    }
+    static void reject(Provider provider, String reply) throws Exception {
+        Fixture bad = new Fixture(provider, 200, reply);
+        try {
+            Brain.request(bad, provider, "test-token", "default", "проводник",
+                Collections.emptyList(), true);
+            throw new AssertionError("Invalid " + provider.format + " response accepted");
+        } catch (Brain.Failure e) {
+            check(bad.ended && !e.getMessage().contains("test-token"), "redacted API failure");
+        }
+    }
+    static void invalidProvider(String format, String url, String model, String auth, boolean exact)
+        throws Exception {
+        try {
+            Provider.create(format, url, model, auth, exact);
+            throw new AssertionError("Invalid provider accepted: " + format + " " + url);
+        } catch (Brain.Failure expected) {
+            check(!expected.getMessage().contains("test-token"), "validation error redacts credentials");
+        }
+    }
+    static void providerSettings() throws Exception {
+        String host = "https://example.org", root = host + "/v1", model = "voice-1";
+        for (String[] route : new String[][] {
+            {Provider.CHAT, "/v1/chat/completions", Provider.BEARER},
+            {Provider.RESPONSES, "/v1/responses", Provider.BEARER},
+            {Provider.ANTHROPIC, "/v1/messages", Provider.X_API_KEY},
+            {Provider.GEMINI, "/v1beta/models/voice-1:generateContent", Provider.GOOGLE_KEY}
+        }) {
+            String format = route[0], endpoint = host + route[1], header = route[2];
+            Provider p = Provider.create(format, " HTTPS://EXAMPLE.ORG:443/ ", " voice-1 ", Provider.AUTO);
+            check(endpoint.equals(p.endpoint) && header.equals(p.auth) && model.equals(p.model),
+                format + " default route and authorization");
+            Provider explicit = Provider.create(format, endpoint, model, header);
+            check(endpoint.equals(explicit.endpoint), format + " full URL used once");
+            Provider exact = Provider.create(format, endpoint, model, header, true);
+            check(endpoint.equals(exact.endpoint) && !explicit.scope.equals(exact.scope),
+                format + " exact mode has a separate key");
+            Provider restored = Provider.create(p.format, p.url, p.model, p.authSetting, p.exact);
+            check(restored.endpoint.equals(p.endpoint) && restored.scope.equals(p.scope)
+                    && restored.authSetting.equals(Provider.AUTO) && explicit.authSetting.equals(header),
+                format + " restored settings retain the key");
+            Provider other = Provider.create(format, p.url, "voice-2", header);
+            check(!p.scope.equals(other.scope), format + " model change requires a new key");
+            check(!p.scope.equals(Provider.create(format, p.url, model, Provider.NONE).scope),
+                format + " changing authorization invalidates the key");
+        }
+        Provider custom = Provider.create(Provider.CHAT, host + ":8443/inference", "org/model:fast",
+            Provider.BEARER, true);
+        check(custom.endpoint.equals(host + ":8443/inference") && custom.model.equals("org/model:fast"),
+            "custom method, model and port");
+        for (String destination : new String[] {"https://other.example.org:8443/inference",
+                 host + "/inference", host + ":8443/other", host + ":8443/inference?api-version=2"})
+            check(!custom.scope.equals(Provider.create(Provider.CHAT, destination, custom.model,
+                custom.auth, true).scope), "key restricted to configured destination");
+        check(!custom.scope.equals(Provider.create(Provider.RESPONSES, custom.url, custom.model,
+            custom.auth, true).scope), "format change requires a new key");
+        check(Provider.create(Provider.CHAT, root + "/?api-version=2025-01-01-preview", model,
+            Provider.API_KEY).endpoint.equals(root + "/chat/completions?api-version=2025-01-01-preview"),
+            "API version follows method path");
+        check(Provider.create(Provider.GEMINI, root + "/models", "models/voice-2", Provider.AUTO)
+            .endpoint.equals(root + "/models/voice-2:generateContent"), "Gemini models prefix used once");
+        for (String url : new String[] {null, "", "http://example.org", "https:///v1",
+                 "https://user:test-token@example.org", host + ":0", host + ":65536", host + "/a b",
+                 host + "/a//b", host + "/a/../b", host + "/%2e", host + "/#test-token",
+                 root + "?key=test-token", root + "?api-version=1&key=test-token", root + "/responses"})
+            invalidProvider(Provider.CHAT, url, model, Provider.AUTO, false);
+        for (String id : new String[] {null, " ", "bad\nmodel", "bad\u200bmodel",
+                 String.join("", Collections.nCopies(257, "a"))})
+            invalidProvider(Provider.CHAT, root, id, Provider.AUTO, false);
+        invalidProvider("unknown", root, model, Provider.AUTO, false);
+        invalidProvider(Provider.CHAT, root, model, "unknown", false);
+        invalidProvider(Provider.GEMINI, root, "../voice", Provider.AUTO, false);
+        invalidProvider(Provider.GEMINI, root, model, Provider.AUTO, true);
+        invalidProvider(Provider.GEMINI, root + "/messages", model, Provider.AUTO, false);
+        invalidProvider(Provider.GEMINI, root + "/models/other:generateContent", model, Provider.AUTO, true);
+    }
+    static void providers() throws Exception {
+        String root = "https://example.org/v1", token = "test-token", phrase = "Покажи рабочий стол";
+        String model = "custom/voice-model";
+        JSONObject answer = plan("Секунду", new JSONArray().put(action("show_desktop", "")));
+        String raw = answer.toString();
+        List<String> history = Arrays.asList("old", "1", "2", "3", "4", "5", "6", "7", "8");
+        Provider chat = Provider.create(Provider.CHAT, root, model, Provider.BEARER);
+        Fixture c = new Fixture(chat, 200, chat(raw, "stop").toString());
+        Brain.Result result = Brain.request(c, chat, token, "default", phrase, history, true);
+        JSONObject packet = c.packet();
+        JSONArray messages = packet.getJSONArray("messages");
+        check(result.actions.size() == 1 && result.actions.get(0).kind.equals("show_desktop")
+            && result.say.equals("Секунду"), "chat response");
+        check(packet.length() == 2 && packet.getString("model").equals(model)
+            && messages.length() == 2 && messages.getJSONObject(0).getString("role").equals("system")
+            && messages.getJSONObject(1).getString("role").equals("user"), "minimal chat body");
+        check(c.ended && !c.getInstanceFollowRedirects() && c.getRequestMethod().equals("POST")
+            && ("Bearer " + token).equals(c.getRequestProperty("Authorization"))
+            && !c.sent.toString("UTF-8").contains(token), "chat transport");
+        JSONObject user = new JSONObject(messages.getJSONObject(1).getString("content"));
+        check(user.getString("speech").equals(phrase) && user.getBoolean("allow_actions")
+            && user.getJSONArray("recent").length() == 8
+            && user.getJSONArray("recent").getString(0).equals("1"), "chat history");
+        Provider noKey = Provider.create(Provider.CHAT, root, model, Provider.NONE);
+        Fixture plain = new Fixture(noKey, 200,
+            chat(new JSONArray().put(text(raw.substring(0, 6))).put(text(raw.substring(6))), "stop")
+                .toString());
+        check(Brain.request(plain, noKey, "", "high", phrase, history, false).actions.isEmpty()
+            && plain.packet().getString("reasoning_effort").equals("high"), "chat read-only");
+        for (String header : new String[]{"Authorization", "x-api-key", "api-key", "x-goog-api-key"})
+            check(plain.getRequestProperty(header) == null, "no-auth option " + header);
+        Provider resp = Provider.create(Provider.RESPONSES, root, model, Provider.API_KEY);
+        Fixture r = new Fixture(resp, 200, response(answer).toString());
+        Brain.request(r, resp, token, "default", phrase, history, false);
+        packet = r.packet();
+        check(!packet.has("reasoning") && !packet.has("max_output_tokens") && !packet.getBoolean("store")
+            && model.equals(packet.getString("model")) && token.equals(r.getRequestProperty("api-key"))
+            && r.getRequestProperty("Authorization") == null, "custom Responses endpoint");
+        Provider anthropic = Provider.create(Provider.ANTHROPIC, root, "voice-1", Provider.X_API_KEY);
+        JSONObject claude = new JSONObject().put("stop_reason", "end_turn").put("content",
+            new JSONArray().put(new JSONObject().put("type", "thinking").put("text", "ignored"))
+                .put(text(raw)));
+        Fixture a = new Fixture(anthropic, 200, claude.toString());
+        check(Brain.request(a, anthropic, token, "high", phrase, history, true).actions.size() == 1,
+            "Anthropic Messages response");
+        packet = a.packet();
+        check(token.equals(a.getRequestProperty("x-api-key"))
+            && "2023-06-01".equals(a.getRequestProperty("anthropic-version"))
+            && a.getRequestProperty("Authorization") == null && packet.has("system")
+            && packet.getJSONArray("messages").length() == 1 && packet.getInt("max_tokens") > 0
+            && !packet.has("reasoning_effort") && "voice-1".equals(packet.getString("model")),
+            "Anthropic Messages request");
+        Provider gemini = Provider.create(Provider.GEMINI, "https://example.org/v1beta",
+            "custom-model-1", Provider.GOOGLE_KEY);
+        JSONObject candidate = new JSONObject().put("finishReason", "STOP")
+            .put("content", new JSONObject().put("parts", new JSONArray()
+                .put(new JSONObject().put("thought", true).put("text", "ignored"))
+                .put(new JSONObject().put("text", raw))));
+        JSONObject google = new JSONObject().put("candidates", new JSONArray().put(candidate));
+        Fixture g = new Fixture(gemini, 200, google.toString());
+        check(Brain.request(g, gemini, token, "auto", phrase, history, true).say.equals("Секунду"),
+            "Gemini response");
+        packet = g.packet();
+        check(token.equals(g.getRequestProperty("x-goog-api-key")) && g.getRequestProperty("Authorization") == null
+            && g.getURL().getPath().endsWith("/models/custom-model-1:generateContent")
+            && !packet.has("model") && packet.has("systemInstruction")
+            && new JSONObject(packet.getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
+                .getJSONObject(0).getString("text")).getString("speech").equals(phrase),
+            "Gemini URL, header and contents");
+
+        reject(chat, chat(raw, "length").toString());
+        JSONObject refusal = chat(raw, "stop");
+        refusal.getJSONArray("choices").getJSONObject(0).getJSONObject("message").put("refusal", "blocked");
+        reject(chat, refusal.toString());
+        reject(chat, chat(plan("Ошибка", new JSONArray().put(action("OFF", ""))).toString(), "stop").toString());
+        reject(chat, chat(raw, "stop").put("error", token).toString());
+        reject(chat, response(answer).toString());
+        reject(chat, String.join("", Collections.nCopies(131073, "a")));
+        reject(anthropic, claude.put("stop_reason", "max_tokens").toString());
+        reject(gemini, new JSONObject(google.toString())
+            .put("promptFeedback", new JSONObject().put("blockReason", "SAFETY")).toString());
+        candidate.put("finishReason", "SAFETY");
+        reject(gemini, google.toString());
+        for (String invalidKey : new String[] {"", "test-token\nvalue"}) {
+            Fixture noAuth = new Fixture(chat, 200, chat(raw, "stop").toString());
+            try {
+                Brain.request(noAuth, chat, invalidKey, "default", phrase, history, true);
+                throw new AssertionError("Invalid key accepted");
+            } catch (Brain.Failure expected) {
+                check(noAuth.ended && noAuth.sent.size() == 0 && noAuth.getRequestProperty("Authorization") == null,
+                    "reject invalid key before sending speech");
+            }
+        }
+        Fixture wrong = new Fixture(chat, 200, chat(raw, "stop").toString());
+        try {
+            Brain.request(wrong, resp, token, "default", phrase, history, true);
+            throw new AssertionError("wrong destination");
+        } catch (Brain.Failure expected) {
+            check(wrong.ended && wrong.sent.size() == 0 && wrong.getRequestProperty("api-key") == null,
+                "never send credentials to a different endpoint");
+        }
+        check(Brain.validKey("abc") && !Brain.validKey("a b") && !Brain.validKey("abc\r\n"),
+            "custom key validation");
     }
     static void api() throws Exception {
         JSONObject plan = plan("Ищу, сэр",
@@ -177,7 +412,8 @@ public class TestAssistant {
         check(matched == rows.size(), "Speech routing");
     }
     public static void main(String[] args) throws Exception {
-        for (int i = 0; i < Commands.KEYS.length; i++) map.put(Commands.KEYS[i], Commands.ACTIONS[i]);
+        map.putAll(Commands.actions(Collections.emptyMap()));
+        connection();
         pc("Проводник", "files", "");
         pc("браузер", "browser", "");
         pc("диск си", "drive", "C");
@@ -223,6 +459,8 @@ public class TestAssistant {
         map.put("первый сценарий", 6);
         check(Router.resolve("первый сценарий", "", map).type == Router.Type.LOCAL, "custom phrase");
         api();
+        providerSettings();
+        providers();
         audio();
         System.out.println(checks + " checks passed, " + vectors.size() + " Java/C# vectors written");
     }

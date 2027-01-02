@@ -23,6 +23,9 @@ final class Router {
         if (s.isEmpty() || s.equals("подтверждаю"))
             return new Router(Type.RETRY, "", null);
         String phrase = Commands.match(heard, map.keySet());
+        // A pre-existing custom “связь” must never run in response to a new alias.
+        if ("связь".equals(phrase) && map.get(phrase) != Commands.CHECK_PC && !s.equals(phrase))
+            return new Router(Type.RETRY, s, null);
         if (phrase != null)
             return new Router(Type.LOCAL, phrase, null);
         PcAction task = PcAction.match(heard);
@@ -37,6 +40,15 @@ final class Router {
                                    .replaceFirst("^(открой|запусти) с тем( |$)", "$1 стим$2");
             if (guess != null) {
                 int action = map.get(guess);
+                if ("связь".equals(guess) && action != Commands.CHECK_PC)
+                    return new Router(Type.RETRY, s, null);
+                // Free Vosk sometimes merges “с ПК”. Correct only when both decoders agree on the rest.
+                if (action == Commands.CHECK_PC && "связь".equals(guess)) {
+                    String full = s.replaceFirst(" (?:стыка|вспышка|с пайка)$", " с пк")
+                                   .replaceFirst("^пока на связи$", "пк на связи");
+                    if (full.equals(restricted.replace("пэ ка", "пк")))
+                        return new Router(Type.LOCAL, guess, null);
+                }
                 boolean power = action == 0 || action == 3 || action == 4 || action == 8;
                 if ((!corrected.equals(s) && guess.equals(Commands.match(corrected, map.keySet())))
                     || (!power && SpeechMatch.similar(heard, restricted)))

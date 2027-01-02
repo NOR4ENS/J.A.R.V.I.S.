@@ -1,22 +1,29 @@
 package local.jarvis.app;
+
 import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.os.*;
+import android.text.InputFilter;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
+
 public class Main extends Activity {
-    static final int BG = 0xff08111b, PANEL = 0xff132331, INK = 0xffeef7ff, MINT = 0xff66eed0,
-                     SUB = 0xffa3b9c9;
+    static final int BG = 0xff07111b, PANEL = 0xff101f2d, INK = 0xffeff8ff, MINT = 0xff71f4d4,
+        SUB = 0xff9cb3c6, EDGE = 0xff223746, ERROR = 0xffffa59f, SKY = 0xff84caff;
+    static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     SharedPreferences p;
-    LinearLayout box, commands;
-    TextView state, info, button;
-    Handler h = new Handler(Looper.getMainLooper());
+    final Handler h = new Handler(Looper.getMainLooper());
+    Dashboard screen;
     String picked = "";
-    TextView picker;
+    TextView picker, removeSound;
+    private AlertDialog activeDialog;
+    private java.util.function.Supplier<Bundle> scenarioState;
+
     int dp(int x) {
         return Math.round(x * getResources().getDisplayMetrics().density);
     }
@@ -27,11 +34,17 @@ public class Main extends Activity {
         return l;
     }
 
-    GradientDrawable bg(int color, int r) {
+    GradientDrawable bg(int color, int radius) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
-        g.setCornerRadius(dp(r));
+        g.setCornerRadius(dp(radius));
         return g;
+    }
+
+    Drawable surface(int color, int radius, int edge) {
+        GradientDrawable fill = bg(color, radius);
+        if (edge != 0) fill.setStroke(Math.max(1, dp(1)), edge);
+        return new RippleDrawable(ColorStateList.valueOf(0x2c89cfe4), fill, bg(Color.WHITE, radius));
     }
 
     TextView line(LinearLayout l, String s, int size, int color, int padding) {
@@ -39,20 +52,43 @@ public class Main extends Activity {
         t.setText(s);
         t.setTextSize(size);
         t.setTextColor(color);
+        t.setIncludeFontPadding(false);
         t.setPadding(0, dp(padding), 0, dp(padding));
         t.setLineSpacing(dp(2), 1);
         l.addView(t, -1, -2);
         return t;
     }
 
-    TextView btn(LinearLayout l, String s, View.OnClickListener c) {
-        TextView v = line(l, s, 16, MINT, 0);
-        v.setBackground(bg(PANEL, 16));
-        v.setPadding(dp(16), dp(15), dp(16), dp(15));
-        v.setOnClickListener(c);
-        v.setTypeface(Typeface.DEFAULT_BOLD);
+    void space(View v, int top) {
+        ((LinearLayout.LayoutParams)v.getLayoutParams()).topMargin = dp(top);
+    }
+
+    TextView btn(LinearLayout l, String s, View.OnClickListener listener) {
+        TextView v = line(l, s, 15, INK, 0);
+        v.setBackground(surface(PANEL, 15, EDGE));
+        v.setMinHeight(dp(50));
+        v.setPadding(dp(12), dp(13), dp(12), dp(13));
+        v.setOnClickListener(listener);
+        v.setFocusable(true);
+        v.setTypeface(MEDIUM);
         v.setGravity(Gravity.CENTER);
-        ((LinearLayout.LayoutParams) v.getLayoutParams()).topMargin = dp(9);
+        space(v, 10);
+        return v;
+    }
+
+    TextView primary(LinearLayout l, String s, View.OnClickListener listener) {
+        TextView v = btn(l, s, listener);
+        v.setBackground(surface(MINT, 15, 0));
+        v.setTextColor(BG);
+        v.setTextSize(16);
+        v.setTypeface(Typeface.DEFAULT_BOLD);
+        return v;
+    }
+
+    TextView danger(LinearLayout l, String s, View.OnClickListener listener) {
+        TextView v = btn(l, s, listener);
+        v.setTextColor(ERROR);
+        v.setBackground(surface(0xff281e28, 15, 0xff4e303b));
         return v;
     }
 
@@ -60,66 +96,18 @@ public class Main extends Activity {
         Toast.makeText(this, s, Toast.LENGTH_LONG).show();
     }
 
-    void title(String t) {
-        TextView v = line(box, t, 21, INK, 0);
-        v.setPadding(0, dp(24), 0, dp(5));
-        v.setTypeface(Typeface.DEFAULT_BOLD);
-    }
-
-    class Orb extends View {
-        Paint pen = new Paint(1);
-        Orb() {
-            super(Main.this);
-        }
-        protected void onDraw(Canvas c) {
-            float x = getWidth() / 2f, y = getHeight() / 2f, r = dp(65);
-            float a = Ear.running ? (float) Math.sin(SystemClock.uptimeMillis() * .003) : 0;
-            pen.setShader(new RadialGradient(
-                x, y, r * 1.34f, Ear.running ? 0x4666eed0 : 0x2837bce5, BG, Shader.TileMode.CLAMP));
-            pen.setStyle(Paint.Style.FILL);
-            c.drawCircle(x, y, r * 1.34f, pen);
-            pen.setShader(null);
-            pen.setStyle(Paint.Style.STROKE);
-            for (int j = 0; j < 60; j++) {
-                pen.setStrokeWidth(dp(1));
-                pen.setColor(j % 5 == 0 ? MINT : 0xff305064);
-                c.drawLine(x, y - r, x, y - r + dp(j % 5 == 0 ? 6 : 3), pen);
-                c.rotate(6, x, y);
-            }
-            pen.setColor(Ear.running ? MINT : SUB);
-            pen.setStrokeWidth(dp(2));
-            c.drawCircle(x, y, r * .8f + a * dp(2), pen);
-            pen.setStrokeWidth(dp(4));
-            pen.setStrokeCap(Paint.Cap.ROUND);
-            for (int j = -3; j <= 3; j++) {
-                float len = dp(new int[] {28, 15, 21, 7}[Math.abs(j)]) * (1 + a * .16f);
-                c.drawLine(x + j * dp(9), y - len, x + j * dp(9), y + len, pen);
-            }
-            if (Ear.running)
-                postInvalidateDelayed(65);
-        }
-    }
-
-    Orb orb;
     final Runnable tick = new Runnable() {
         public void run() {
-            boolean on = Ear.running;
-            String s = Ear.status;
-            if (!state.getText().toString().equals(s)) {
-                state.setText(s);
-                orb.invalidate();
-            }
-            info.setText(Ear.last + (p.getBoolean("soft", false) ? "\nТихий режим включён" : ""));
-            button.setText(on ? "Остановить микрофон" : "Включить микрофон");
-            button.setBackground(bg(on ? 0xff233c4b : MINT, 17));
-            button.setTextColor(on ? INK : BG);
-            h.postDelayed(this, 500);
+            screen.update();
+            h.postDelayed(this, 400);
         }
     };
+
     public void onResume() {
         super.onResume();
-        tick.run();
         visible = true;
+        screen.resume();
+        tick.run();
         checkPC.run();
     }
 
@@ -133,85 +121,45 @@ public class Main extends Activity {
     public void onCreate(Bundle b) {
         super.onCreate(b);
         p = getSharedPreferences("jarvis", 0);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
-        box = col();
-        box.setPadding(dp(21), dp(20), dp(21), dp(38));
-        scroll.addView(box);
-        setContentView(scroll);
-        scroll.setOnApplyWindowInsetsListener((v, i) -> {
-            v.setPadding(0, i.getSystemWindowInsetTop(), 0, i.getSystemWindowInsetBottom());
-            return i;
-        });
-        TextView brand = line(box, "J.A.R.V.I.S.  /  0.4", 18, MINT, 5);
-        brand.setTypeface(Typeface.MONOSPACE);
-        brand.setGravity(Gravity.CENTER);
-        orb = new Orb();
-        box.addView(orb, -1, dp(162));
-        state = line(box, "", 24, INK, 2);
-        state.setGravity(Gravity.CENTER);
-        state.setTypeface(Typeface.DEFAULT_BOLD);
-        info = line(box, "", 14, SUB, 7);
-        info.setGravity(Gravity.CENTER);
-        button = btn(box, "Включить микрофон", v -> {
-            if (Ear.running)
-                stopService(new Intent(this, Ear.class));
-            else
-                startMic();
-        });
-        btn(box, "▶   Послушать голос", v -> {
-            if (Ear.running) {
-                toast("Сначала остановите микрофон");
-                return;
-            }
-            new Thread(() -> {
-                try {
-                    Ear.sound(this, p.getString("intro", "listen"), p.getBoolean("soft", false) ? .17f : 1f);
-                } catch (Exception e) {
-                    runOnUiThread(() -> toast(e.toString()));
-                }
-            }).start();
-        });
-        btn(box, "Голос и чувствительность", v -> voiceOptions());
-        line(box,
-            "Пока микрофон включён, телефон слушает в фоне и ищет «Джарвис» локально. Аудио не сохраняется и "
-            + "не отправляется. Остановить можно здесь или в уведомлении.",
-            14, SUB, 6);
-        btn(box, "Интеллект  •  Keyruo", v -> new Intelligence(this, p).show());
-        line(box,
-            "ИИ по желанию. Ключ хранится на телефоне. При включённом ИИ в облако уходит текст незнакомого "
-            + "запроса и контекст диалога.",
-            14, SUB, 6);
-        title("Компьютер");
-        computer = line(box, "", 15, MINT, 7);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        screen = new Dashboard(this);
+        screen.attach(b);
         showComputer();
-        computer.setOnClickListener(v -> {
-            if (linked())
-                checkPC.run();
-            else if (!p.getString("key", "").isEmpty())
-                sync(null);
-            else
-                scan();
-        });
-        btn(box, "Отправить Wake-on-LAN", v -> testWake());
-        btn(box, "Подключить по QR-коду", v -> scan());
-        btn(box, "Настроить связь с ПК", v -> settings());
-        btn(box, "Программы на ПК", v -> programs());
-        line(box, "В команде «Какой мой комп» можно выбрать свой аудиофайл с описанием ПК.", 14, SUB, 6);
-        title("Голосовые команды");
-        line(box,
-            "После «Слушаю, сэр» попробуйте «проводник», «диск си», «загрузки» или «найди на Ютубе факты о "
-            + "лифтах». Продолжайте в течение 10 секунд. «Отбой» завершает разговор. Нажмите на фразу для "
-            + "настройки.",
-            14, SUB, 5);
-        btn(box, "＋   Добавить фразу", v -> edit(""));
-        commands = col();
-        box.addView(commands);
-        refresh();
-        line(box,
-            "После перезагрузки включите "
-                + "микрофон вручную. На MIUI разрешите работу без ограничений батареи.",
-            14, SUB, 18);
+        Bundle draft = b == null ? null : b.getBundle("scenario");
+        if (draft != null) edit(draft.getString("old", ""), draft.getString("preset"), draft);
+    }
+
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        screen.save(out);
+        if (scenarioState != null && activeDialog != null && activeDialog.isShowing())
+            out.putBundle("scenario", scenarioState.get());
+    }
+
+    public void onBackPressed() {
+        if (!screen.back()) super.onBackPressed();
+    }
+
+    void toggleMic() {
+        if (Ear.running)
+            stopService(new Intent(this, Ear.class));
+        else
+            startMic();
+    }
+
+    void previewVoice() {
+        if (Ear.running) {
+            toast("Сначала остановите микрофон");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                Ear.sound(this, p.getString("intro", "listen"), p.getBoolean("soft", false) ? .17f : 1f);
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("Не удалось воспроизвести приветствие. Проверьте аудиофайл."));
+            }
+        }, "JarvisPreview").start();
     }
 
     void voiceOptions() {
@@ -236,37 +184,23 @@ public class Main extends Activity {
                 toast("Откройте уведомления Jarvis в настройках телефона");
             }
         });
-        CheckBox dialogMode = new CheckBox(this);
-        dialogMode.setText("Продолжать диалог 10 секунд");
-        dialogMode.setChecked(p.getBoolean("followUp", true));
-        l.addView(dialogMode);
-        line(l,
-            "Если мешает речь из видео, отключите продолжение диалога. Тогда перед следующей командой нужно "
-            + "снова сказать «Джарвис».",
-            14, SUB, 3);
-        CheckBox strict = new CheckBox(this);
-        strict.setText("Строго распознавать «Джарвис»");
-        strict.setChecked(p.getBoolean("strictWake", true));
-        l.addView(strict);
-        line(l,
-            "Строгая проверка снижает число случайных ответов. Если не слышит издалека, сначала повысьте "
-                + "чувствительность.",
-            14, SUB, 3);
-        line(l, "Чувствительность микрофона", 16, INK, 14);
-        Spinner sp = new Spinner(this);
-        sp.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item,
-            new String[] {"Высокая • издалека", "Обычная", "Низкая • шумная комната"}));
-        l.addView(sp, -1, dp(50));
+        CheckBox dialogMode = toggle(l, "Продолжать диалог 10 секунд", p.getBoolean("followUp", true));
+        line(l, "Отключите, если Джарвис отвечает на речь из видео.", 14, SUB, 3);
+        CheckBox strict = toggle(l, "Строго распознавать «Джарвис»", p.getBoolean("strictWake", true));
+        line(l, "Строгая проверка снижает число случайных ответов.", 14, SUB, 3);
         int t = p.getInt("threshold", 65);
-        sp.setSelection(t == 65 ? 1 : t < 65 ? 0 : 2);
+        Spinner sp = choice(l, "Чувствительность микрофона",
+            new String[] {"Высокая • издалека", "Обычная", "Низкая • шумная комната"},
+            t == 65 ? 1 : t < 65 ? 0 : 2);
         AlertDialog d = dialog("Голос и микрофон", l);
-        btn(l, "Сохранить", v -> {
+        primary(l, "Сохранить", v -> {
             p.edit()
                 .putBoolean("strictWake", strict.isChecked())
                 .putBoolean("followUp", dialogMode.isChecked())
                 .putInt("threshold", new int[] {22, 65, 180}[sp.getSelectedItemPosition()])
                 .apply();
             Ear.changed = true;
+            screen.summaries();
             d.dismiss();
         });
     }
@@ -299,21 +233,7 @@ public class Main extends Activity {
     }
 
     void refresh() {
-        commands.removeAllViews();
-        for (Map.Entry<String, Integer> e : Ear.actions(p).entrySet()) {
-            String s = e.getKey();
-            LinearLayout row = col();
-            row.setBackground(bg(PANEL, 16));
-            row.setPadding(dp(16), dp(10), dp(12), dp(10));
-            line(row, "«" + s.substring(0, 1).toUpperCase() + s.substring(1) + "»", 17, INK, 2);
-            line(row,
-                Ear.labels[e.getValue()] + (e.getValue() == 9 ? "  •  " + appName(s) : "")
-                    + (p.contains("sound/" + s) ? "   •   свой звук" : ""),
-                13, SUB, 4);
-            row.setOnClickListener(v -> edit(s));
-            commands.addView(row, -1, -2);
-            ((LinearLayout.LayoutParams) row.getLayoutParams()).topMargin = dp(8);
-        }
+        screen.refresh();
     }
 
     void testWake() {
@@ -336,30 +256,117 @@ public class Main extends Activity {
     }
 
     EditText field(LinearLayout l, String label, String val) {
-        line(l, label, 14, SUB, 3);
+        TextView name = line(l, label, 14, SUB, 0);
+        space(name, 14);
         EditText e = new EditText(this);
+        e.setId(View.generateViewId());
+        name.setLabelFor(e.getId());
         e.setSingleLine();
-        e.setText(val);
         e.setTextSize(16);
-        l.addView(e);
+        e.setTextColor(INK);
+        e.setHintTextColor(0xff8ea7bb);
+        e.setHighlightColor(0x5549e6c6);
+        e.setText(val);
+        e.setMinHeight(dp(50));
+        StateListDrawable states = new StateListDrawable();
+        GradientDrawable active = bg(0xff0c242e, 13);
+        active.setStroke(dp(1), MINT);
+        states.addState(new int[] {android.R.attr.state_focused}, active);
+        GradientDrawable idle = bg(0xff0a1621, 13);
+        idle.setStroke(dp(1), EDGE);
+        states.addState(new int[] {}, idle);
+        e.setBackground(states);
+        e.setPadding(dp(13), dp(11), dp(13), dp(11));
+        l.addView(e, -1, -2);
+        space(e, 6);
         return e;
+    }
+
+    CheckBox toggle(LinearLayout l, String text, boolean checked) {
+        CheckBox box = new CheckBox(this);
+        box.setText(text);
+        box.setTextSize(15);
+        box.setTextColor(INK);
+        box.setChecked(checked);
+        box.setMinHeight(dp(48));
+        box.setPadding(dp(8), dp(5), dp(4), dp(5));
+        box.setButtonTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}},
+            new int[]{MINT, SUB}));
+        l.addView(box, -1, -2);
+        return box;
+    }
+
+    Spinner choice(LinearLayout l, String label, String[] labels, int selected) {
+        TextView name = label.isEmpty() ? null : line(l, label, 14, SUB, 0);
+        if (name != null) space(name, 14);
+        Spinner sp = new Spinner(this, Spinner.MODE_DROPDOWN);
+        sp.setPadding(0, 0, 0, 0);
+        sp.setId(View.generateViewId());
+        if (name != null) name.setLabelFor(sp.getId());
+        sp.setBackground(surface(PANEL, 13, EDGE));
+        sp.setPopupBackgroundDrawable(bg(PANEL, 13));
+        sp.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, labels) {
+            private View item(int position, boolean menu) {
+                TextView v = new TextView(Main.this);
+                v.setText(getItem(position));
+                v.setTextSize(15);
+                v.setTextColor(menu && position == sp.getSelectedItemPosition() ? MINT : INK);
+                v.setPadding(dp(13), dp(11), dp(13), dp(11));
+                v.setGravity(Gravity.CENTER_VERTICAL);
+                v.setMinHeight(dp(48));
+                if (!menu) {
+                    v.setCompoundDrawablePadding(dp(5));
+                    v.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, new Glyph("down", SUB, dp(19)), null);
+                }
+                v.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
+                return v;
+            }
+            public View getView(int pos, View convert, ViewGroup parent) { return item(pos, false); }
+            public View getDropDownView(int pos, View convert, ViewGroup parent) { return item(pos, true); }
+        });
+        sp.setSelection(Math.max(0, Math.min(selected, labels.length - 1)));
+        l.addView(sp, -1, -2);
+        sp.setMinimumHeight(dp(50));
+        space(sp, 6);
+        return sp;
     }
 
     LinearLayout inner() {
         LinearLayout l = col();
-        l.setPadding(dp(21), dp(12), dp(21), dp(12));
+        l.setPadding(dp(20), dp(4), dp(20), dp(24));
+        l.setFocusableInTouchMode(true);
         return l;
     }
 
-    AlertDialog dialog(String name, LinearLayout l) {
-        ScrollView sc = new ScrollView(this);
-        sc.addView(l);
-        AlertDialog d = new AlertDialog.Builder(this)
-                            .setTitle(name)
-                            .setView(sc)
-                            .setNegativeButton("Закрыть", null)
-                            .create();
+    AlertDialog dialog(String name, LinearLayout content) {
+        LinearLayout shell = col();
+        shell.setBackground(bg(0xff0b1723, 24));
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(9), dp(9), dp(8));
+        TextView title = line(header, name, 21, INK, 4);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        ImageButton close = new ImageButton(this);
+        close.setContentDescription("Закрыть");
+        close.setImageDrawable(new Glyph("close", SUB, dp(22)));
+        close.setBackground(surface(Color.TRANSPARENT, 24, 0));
+        header.addView(close, dp(48), dp(48));
+        shell.addView(header, -1, -2);
+        ScrollView body = new ScrollView(this);
+        body.addView(content);
+        shell.addView(body, new LinearLayout.LayoutParams(-1, -2, 1));
+        AlertDialog d = new AlertDialog.Builder(this).setView(shell).create();
+        close.setOnClickListener(v -> d.dismiss());
+        Window window = d.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        window.setDimAmount(.72f);
         d.show();
+        activeDialog = d;
+        int width = Math.min(dp(520), getResources().getDisplayMetrics().widthPixels - dp(24));
+        window.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
         return d;
     }
 
@@ -371,10 +378,9 @@ public class Main extends Activity {
         startActivityForResult(new Intent(this, Scan.class), 13);
     }
 
-    TextView computer;
     volatile int operation;
     volatile boolean visible;
-    boolean connecting;
+    boolean connecting, checking;
     String address() {
         return p.getString("ip", "");
     }
@@ -382,33 +388,26 @@ public class Main extends Activity {
         return p.contains("deviceToken");
     }
     void showComputer() {
-        if (computer == null)
-            return;
-        String ip = address();
-        computer.setText(linked()
-                ? "ПК сохранён  ·  " + ip + "\nКод телефона  ·  " + p.getString("deviceId", "")
-                : p.getString("key", "").length() == 20
-                ? "ПК  ·  " + ip + "\nНажмите здесь, чтобы подтвердить телефон после обновления."
-                : "Подключите ПК и телефон к одной домашней сети.");
+        checking = false;
+        screen.computer(null);
     }
+
     final Runnable checkPC = new Runnable() {
         public void run() {
             h.removeCallbacks(this);
-            if (!visible || connecting || !linked())
+            if (!visible || connecting || checking || !linked())
                 return;
+            checking = true;
             final String ip = address();
             int id = operation;
             new Thread(() -> {
-                boolean ok = false;
-                try {
-                    ok = Link.contact(ip, CloudPrefs.device(p), false);
-                } catch (Exception ignored) {
-                }
-                final String feedback = ok ? "ПК на связи  ·  " : "ПК сохранён, нет ответа  ·  ";
+                Link.Connection connection = Link.checkPC(ip, CloudPrefs.device(p));
                 runOnUiThread(() -> {
-                    if (!visible || id != operation || connecting || !linked())
+                    if (id != operation) return;
+                    checking = false;
+                    if (!visible || connecting || !linked())
                         return;
-                    computer.setText(feedback + ip + "\nКод телефона  ·  " + p.getString("deviceId", ""));
+                    screen.computer(connection);
                     h.removeCallbacks(this);
                     h.postDelayed(this, 30000);
                 });
@@ -564,6 +563,7 @@ public class Main extends Activity {
     protected void onDestroy() {
         operation++;
         h.removeCallbacks(checkPC);
+        if (activeDialog != null && activeDialog.isShowing()) activeDialog.dismiss();
         super.onDestroy();
     }
 
@@ -596,10 +596,10 @@ public class Main extends Activity {
             sync(null);
         });
         for (Map.Entry<String, String> item : catalog().entrySet())
-            btn(l, item.getValue() + "   ＋", v -> {
+            btn(l, item.getValue(), v -> {
                 d.dismiss();
                 edit("", item.getKey());
-            });
+            }).setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, new Glyph("plus", MINT, dp(19)), null);
     }
 
     void forget() {
@@ -639,7 +639,7 @@ public class Main extends Activity {
         key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         AlertDialog d = dialog("Связь с ПК", l);
         d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        btn(l, "Сохранить", v -> {
+        primary(l, "Сохранить", v -> {
             try {
                 String m = mac.getText().toString().trim(), b = bc.getText().toString().trim(),
                        i = ip.getText().toString().trim(),
@@ -676,7 +676,7 @@ public class Main extends Activity {
             + "изменился, введите новый адрес. Сохранённый ключ подставится автоматически.",
             13, SUB, 10);
         if (p.contains("ip") || linked())
-            btn(l, "Забыть компьютер", v -> {
+            danger(l, "Забыть компьютер", v -> {
                 d.dismiss();
                 forget();
             });
@@ -686,9 +686,22 @@ public class Main extends Activity {
         edit(old, null);
     }
 
+    void addPhrase(String query) {
+        Bundle initial = new Bundle();
+        initial.putString("phrase", query);
+        edit("", null, initial);
+    }
+
     void edit(String old, String preselected) {
+        edit(old, preselected, new Bundle());
+    }
+
+    private void edit(String old, String preselected, Bundle draft) {
         LinearLayout l = inner();
-        EditText phrase = field(l, "Фраза • русские слова без пунктуации", old);
+        EditText phrase = field(l, "Фраза • русские слова без пунктуации", "");
+        phrase.setFilters(new InputFilter[]{new InputFilter.LengthFilter(160)});
+        phrase.setText(old.isEmpty() ? draft.getString("phrase", "") : old);
+        phrase.setSelection(phrase.length());
         if (!old.isEmpty())
             phrase.setEnabled(false);
         if (preselected != null) {
@@ -697,21 +710,16 @@ public class Main extends Activity {
                 "После «Джарвис» скажите именно эту фразу. Название программы произносить не обязательно.",
                 14, MINT, 6);
         }
-        Spinner sp = new Spinner(this);
-        sp.setAdapter(
-            new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, Ear.labels));
-        l.addView(sp, -1, dp(58));
-        sp.setSelection(preselected != null ? 9 : old.isEmpty() ? 6 : Ear.actions(p).get(old));
+        int initialAction = preselected != null ? 9 : Ear.actions(p).getOrDefault(old, 6);
+        Spinner sp = choice(l, "Действие", Ear.labels, draft.getInt("action", initialAction));
         LinkedHashMap<String, String> available = catalog();
         List<String> ids = new ArrayList<>(available.keySet());
         List<String> names = new ArrayList<>(available.values());
         ids.add(0, "");
         names.add(0, "Выберите программу");
-        Spinner apps = new Spinner(this);
-        apps.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, names));
-        l.addView(apps, -1, dp(52));
         String existing = preselected != null ? preselected : p.getString("app/" + old, Commands.app(old));
-        apps.setSelection(Math.max(0, ids.indexOf(existing)));
+        Spinner apps = choice(l, "", names.toArray(new String[0]), ids.indexOf(draft.getString("app", existing)));
+        apps.setContentDescription("Программа на ПК");
         apps.setVisibility(sp.getSelectedItemPosition() == 9 ? View.VISIBLE : View.GONE);
         sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> parent, View v, int index, long row) {
@@ -719,31 +727,50 @@ public class Main extends Activity {
             }
             public void onNothingSelected(AdapterView<?> parent) {}
         });
-        picked = p.getString("sound/" + old, "");
-        CheckBox quiet = new CheckBox(this), clock = new CheckBox(this);
-        quiet.setText("Сначала включить тихий режим");
-        clock.setText("Перед действием назвать время");
-        quiet.setChecked(p.getBoolean("quiet/" + old, false));
-        clock.setChecked(p.getBoolean("clock/" + old, false));
-        l.addView(quiet);
-        l.addView(clock);
+        picked = draft.getString("sound", p.getString("sound/" + old, ""));
+        CheckBox quiet = toggle(l, "Сначала включить тихий режим",
+            draft.getBoolean("quiet", p.getBoolean("quiet/" + old, false)));
+        CheckBox clock = toggle(l, "Перед действием назвать время",
+            draft.getBoolean("clock", p.getBoolean("clock/" + old, false)));
         picker = btn(l, picked.isEmpty() ? "Добавить свой звук" : "Заменить звук", v -> {
             Intent f = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                            .setType("audio/*")
                            .addCategory(Intent.CATEGORY_OPENABLE);
             startActivityForResult(f, 7);
         });
-        btn(l, "Убрать звук", v -> {
+        removeSound = btn(l, "Убрать звук", v -> {
             picked = "";
             picker.setText("Добавить свой звук");
+            v.setVisibility(View.GONE);
         });
+        removeSound.setVisibility(picked.isEmpty() ? View.GONE : View.VISIBLE);
         line(l,
             "Выберите файл до 30 секунд. Для часов и выключения звук сыграет в конце, для остальных "
                 + "действий заменит ответ. Выключение требует отдельного подтверждения. Для своих фраз "
                 + "используйте слова из словаря Vosk.",
             13, SUB, 8);
         AlertDialog d = dialog("Сценарий", l);
-        btn(l, "Сохранить", v -> {
+        // Restore this editor even when Android rebuilds the activity while the file picker is open.
+        scenarioState = () -> {
+            Bundle state = new Bundle();
+            state.putString("old", old);
+            state.putString("preset", preselected);
+            state.putString("phrase", phrase.getText().toString());
+            state.putInt("action", sp.getSelectedItemPosition());
+            state.putString("app", ids.get(Math.max(0, apps.getSelectedItemPosition())));
+            state.putBoolean("quiet", quiet.isChecked());
+            state.putBoolean("clock", clock.isChecked());
+            state.putString("sound", picked);
+            return state;
+        };
+        d.setOnDismissListener(closed -> {
+            if (activeDialog == d) {
+                scenarioState = null;
+                picker = removeSound = null;
+                picked = "";
+            }
+        });
+        primary(l, "Сохранить", v -> {
             String s = Ear.norm(phrase.getText().toString());
             int a = sp.getSelectedItemPosition();
             if (s.length() < 2 || s.length() > 80 || s.equals("джарвис") || s.equals("подтверждаю")
@@ -776,11 +803,11 @@ public class Main extends Activity {
                 .putBoolean("clock/" + s, clock.isChecked())
                 .apply();
             Ear.changed = true;
-            refresh();
+            screen.refresh(old.isEmpty() ? s : null);
             d.dismiss();
         });
         if (!old.isEmpty())
-            btn(l, Arrays.asList(Ear.defaults).contains(old) ? "Вернуть исходное действие" : "Удалить фразу",
+            danger(l, Arrays.asList(Ear.defaults).contains(old) ? "Вернуть исходное действие" : "Удалить фразу",
                 v -> {
                     p.edit()
                         .remove("cmd/" + old)
@@ -817,6 +844,7 @@ public class Main extends Activity {
                     data.getData(), Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 picked = data.getData().toString();
                 picker.setText("Файл выбран");
+                removeSound.setVisibility(View.VISIBLE);
             } catch (Exception e) {
                 toast("Выберите локальный файл через «Файлы»");
             }
