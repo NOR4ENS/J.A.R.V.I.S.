@@ -112,6 +112,7 @@ li:before{
 .downloads a{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:8px 20px;padding:27px}
 .downloads a>svg{color:#84aaa9;width:32px;height:32px;grid-row:span 2}
 .downloads strong{display:flex;align-items:center;justify-content:space-between;color:var(--mint);font-size:24px;gap:6px}
+.upgrade{margin-top:25px;font-size:16px}
 .preview{margin-top:48px}
 details{border-top:1px solid var(--line)}
 summary{cursor:pointer;list-style:none;font-size:20px;font-weight:500;display:flex;justify-content:space-between;gap:25px;padding:23px 0}
