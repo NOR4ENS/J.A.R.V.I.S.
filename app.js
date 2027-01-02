@@ -4,7 +4,7 @@ const pen=canvas.getContext('2d');
 const tau=Math.PI*2;
 const motion=matchMedia('(prefers-reduced-motion: reduce)');
 const buttons=[...document.querySelectorAll('[data-audio]')];
-const replies={listen:'Слушаю, сэр.',boot:'Отправил сигнал включения, сэр.',ok:'Выполняю, сэр.',low:'Тихий режим включён.',fine:'Все системы в норме, сэр.',online:'Компьютер на связи, сэр.',live:'Сэр, свет от Солнца доходит до Земли примерно за восемь минут.'};
+const replies={listen:'Слушаю, сэр.',boot:'Отправил сигнал включения, сэр.',ok:'Выполняю, сэр.',askantigravity:'Закрыть Антигравити? Скажите «подтверждаю».',low:'Тихий режим включён.',fine:'Все системы в норме, сэр.',online:'Компьютер на связи, сэр.',live:'Сэр, свет от Солнца доходит до Земли примерно за восемь минут.'};
 let current=null,visible=true,frame=0,last=0;
 function draw(t){
   pen.setTransform(1,0,0,1,500,500);
@@ -98,7 +98,7 @@ buttons.forEach(b=>b.addEventListener('click',()=>{
       if(current===audio&&audio.duration)drawWave(audio.currentTime/audio.duration,audio.duration-audio.currentTime);
     });
   }else{
-    feedback.textContent='«'+replies[id]+'»';
+    feedback.textContent='«'+replies[id].replace(/«/g,'„').replace(/»/g,'“')+'»';
   }
   audio.addEventListener('ended',()=>{if(current===audio)stop();});
   function failed(){
