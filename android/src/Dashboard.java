@@ -454,16 +454,17 @@ final class Dashboard {
         matches.clear();
         View added = null;
         String[] icons = {"power", "moon", "clock", "power", "home", "commands", "commands",
-            "wave", "moon", "apps", "pc", "refresh"};
+            "wave", "moon", "apps", "pc", "refresh", "close"};
         for (Map.Entry<String, Integer> item : Ear.actions(ui.p).entrySet()) {
             String phrase = item.getKey();
             int action = item.getValue();
             if (phrase.isEmpty() || action < 0 || action >= Ear.labels.length) continue;
             String title = "«" + phrase.substring(0, 1).toUpperCase(Locale.ROOT) + phrase.substring(1) + "»";
             String detail = Ear.labels[action];
-            if (action == 9) detail += " · " + ui.appName(phrase);
+            if (Commands.program(action)) detail += " · " + ui.appName(phrase);
             if (ui.p.contains("sound/" + phrase)) detail += " · свой звук";
-            int tint = action == 3 || action == 8 ? ERROR : action == 9 || action == 2 ? SKY : MINT;
+            int tint = action == 3 || action == 8 || action == Commands.CLOSE ? ERROR
+                : action == Commands.OPEN || action == 2 ? SKY : MINT;
             row(commands, icons[action], tint, title, detail, v -> {
                 hideKeyboard();
                 ui.edit(phrase);

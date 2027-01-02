@@ -149,7 +149,7 @@ class Link {
     }
     static String request(String ip, String key, String verb) throws Exception {
         if (!key.matches("[A-F0-9]{64}")
-            || !verb.matches("PING|LIST|OFF|OPEN:[a-z0-9]{1,16}|DO:[a-z_]{1,26}(?::[A-Za-z0-9_-]{1,860})?"))
+            || !verb.matches("PING|LIST|OFF|(?:OPEN|CLOSE):[a-z0-9]{1,16}|DO:[a-z_]{1,26}(?::[A-Za-z0-9_-]{1,860})?"))
             throw new IllegalArgumentException();
         String payload = verb + " " + System.currentTimeMillis() / 1000 + " " + UUID.randomUUID();
         String msg = payload + " " + tag(key, payload);
@@ -233,7 +233,7 @@ class Link {
         if (MessageDigest.isEqual(bytes(tag(key, "OK " + payload)), body))
             return "OK";
         for (String state : new String[] {
-                 "UNAVAILABLE", "MISSING", "RESULTS", "BROWSEREXT", "VIDEO", "PLAYBLOCKED", "FULLBLOCKED"})
+                 "UNAVAILABLE", "MISSING", "NOTRUNNING", "AMBIGUOUS", "RESULTS", "BROWSEREXT", "VIDEO", "PLAYBLOCKED", "FULLBLOCKED"})
             if (MessageDigest.isEqual(bytes(tag(key, state + " " + msg)), body))
                 return state;
         throw new GeneralSecurityException();

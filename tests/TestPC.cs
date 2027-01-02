@@ -28,6 +28,7 @@ class TestPC {
         var list = new Programs(Directory.GetCurrentDirectory());
         if (!list.Items.Exists(x => x.Id == "files") || list.Launch("no-such-app"))
             throw new Exception("catalog");
+        ProgramCatalog();
         var ip = IPAddress.Parse("10.23.45.67");
         var other = IPAddress.Parse("10.23.44.67");
         if (!JarvisPC.SameNetwork(other, ip, IPAddress.Parse("255.255.254.0")) ||
@@ -54,13 +55,79 @@ class TestPC {
                 });
             }
         }
-        foreach (string verb in new[] { "OTHER", "OPEN:", "OPEN:with/path", "OPEN:12345678901234567" }) {
+        foreach (string verb in new[] { "OTHER", "OPEN:", "OPEN:with/path", "OPEN:12345678901234567",
+                     "CLOSE:", "CLOSE:with/path", "CLOSE:12345678901234567", "CLOSE:App", "CLOSE:*",
+                     "CLOSE:app.exe", "CLOSE:app:all", "DO:close", "DO:close:YWJj" }) {
             string message = verb + " 2000000000 " + Guid.NewGuid().ToString();
             if (auth.Check(message + " " + Protocol.Tag(key, message), key, 2000000000) != null)
                 throw new Exception(verb);
         }
         Console.WriteLine(
             "C# catalog, network masks, Java signatures, timestamps and replay checks passed");
+    }
+
+    static void ProgramCatalog() {
+        string dir = Directory.CreateDirectory("test-catalog").FullName;
+        string app = Path.Combine(dir, "Antigravity.exe"), file = Path.Combine(dir, "programs.txt");
+        File.WriteAllText(app, "");
+        var defaults = new Programs(dir, app);
+        if (!defaults.Catalog().Contains("antigravity|Antigravity") ||
+                defaults.Close("unknown") != "MISSING" || defaults.Close("files") != "UNAVAILABLE" ||
+                defaults.Close("browser") != "UNAVAILABLE")
+            throw new Exception("program controls");
+        string copy = Path.Combine(Directory.CreateDirectory(Path.Combine(dir, "other")).FullName,
+                                   "AnTiGrAvItY.exe");
+        File.WriteAllText(copy, "");
+        string before = defaults.Catalog();
+        if (defaults.AddCustom(copy) == null || defaults.Catalog() != before)
+            throw new Exception("second copy could displace the default Antigravity on restart");
+        File.WriteAllText(file, "disable|antigravity\n");
+        var disabled = new Programs(dir, app);
+        if (disabled.Enabled("antigravity") || disabled.Close("antigravity") != "MISSING")
+            throw new Exception("disabled program");
+        const string id = "u0123456789ab";
+        File.WriteAllText(file, id + "|" + app);
+        var custom = new Programs(dir, app);
+        if (!custom.Enabled(id) || custom.Enabled("antigravity") || !custom.Catalog().Contains(id + "|Antigravity"))
+            throw new Exception("custom ID lost on upgrade");
+        const string otherId = "u0123456789ac";
+        File.WriteAllLines(file, new[] { id + "|" + app, otherId + "|" + copy });
+        var previous = new Programs(dir, app);
+        if (previous.Enabled("antigravity") || !previous.Items.Exists(x => x.Id == id && x.FileName == app) ||
+            !previous.Items.Exists(x => x.Id == otherId && x.FileName == copy))
+            throw new Exception("existing custom Antigravity copies must keep their IDs and paths");
+        File.Delete(app);
+        if (custom.Close(id) != "MISSING") throw new Exception("deleted program");
+        File.WriteAllText(app, "");
+        var rows = new List<string>();
+        int slots = 16 - disabled.Items.Count;
+        for (int i = 0; i < slots; i++) {
+            string exe = Path.Combine(dir, "fixture" + i + ".exe");
+            File.WriteAllText(exe, "");
+            rows.Add("u" + i.ToString("x12") + "|" + exe);
+        }
+        File.WriteAllLines(file, rows);
+        var full = new Programs(dir, app);
+        if (full.Items.Count != 16 || full.Enabled("antigravity") || full.Items.FindAll(x => x.Custom).Count != slots)
+            throw new Exception("upgrade displaced a custom program");
+        if (disabled.AddCustom(copy) != null || !disabled.Items.Exists(x => x.Custom && x.FileName == copy))
+            throw new Exception("explicit switch to a custom Antigravity copy was blocked");
+        string browser = Path.Combine(dir, "FixtureWeb.exe");
+        File.WriteAllText(Path.Combine(dir, "browser.txt"), "exe:" + browser);
+        rows.Clear();
+        foreach (string path in new[] { browser, Path.Combine(dir, "ChRoMe.exe"), Path.Combine(dir, "explorer.exe") }) {
+            File.WriteAllText(path, "");
+            rows.Add("u" + rows.Count.ToString("x12") + "|" + path);
+        }
+        rows.Add(id + "|" + System.Windows.Forms.Application.ExecutablePath);
+        File.WriteAllLines(file, rows);
+        var protectedApps = new Programs(dir, app);
+        foreach (string row in rows) {
+            string alias = row.Split('|')[0];
+            if (!protectedApps.Enabled(alias) || protectedApps.Close(alias) != "UNAVAILABLE")
+                throw new Exception("custom alias bypassed window protection");
+        }
+        Console.WriteLine("C# Antigravity catalog, disabled entries, custom IDs and full list passed");
     }
 
     static void Updates() {

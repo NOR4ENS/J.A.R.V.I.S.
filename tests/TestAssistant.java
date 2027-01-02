@@ -29,6 +29,94 @@ public class TestAssistant {
         Router r = Router.resolve(phrase, alternative, map);
         check(r.type != Router.Type.PC && r.type != Router.Type.LOCAL, phrase);
     }
+    static void program(String phrase, String alternative, int action, String app) {
+        Router r = Router.resolve(phrase, alternative, map);
+        check(r.type == Router.Type.LOCAL && map.get(r.phrase) == action && Commands.app(r.phrase).equals(app),
+            phrase + " / " + alternative + " -> " + r.type + " " + r.phrase);
+    }
+    static void programs() {
+        short[] audio = new short[1280];
+        SpeechMatch.Onset cut = new SpeechMatch.Onset(), clean = new SpeechMatch.Onset();
+        clean.add(audio, audio.length, 0);
+        Arrays.fill(audio, (short)1000);
+        cut.add(audio, 128, 128000000L);
+        cut.add(audio, audio.length, 1280000000L);
+        clean.add(audio, audio.length, 1280000000L);
+        check(!cut.clipped(), "steady background level");
+        Arrays.fill(audio, (short)0);
+        cut.add(audio, audio.length, 0);
+        check(cut.clipped() && !clean.clipped(), "detect speech already underway at recording start");
+        for (String phrase : new String[] {"открой анти гравити", "закрой анти гравити", "браузер", "проводник"})
+            check(Router.resolve(phrase, phrase, map, cut.clipped()).type == Router.Type.RETRY,
+                "clipped command must not execute: " + phrase);
+        check(Router.resolve("который час", "", map, true).type == Router.Type.LOCAL, "keep time query");
+        check(Router.resolve("поищи гравити", "анти гравити", map, true).type == Router.Type.RETRY,
+            "clipped command mistaken for search must stay local");
+        check(Router.resolve("программе тебя", "кроме гравити", map).type == Router.Type.RETRY,
+            "unclear free transcript must not override an exception");
+        Set<String> grammar = Commands.grammar(map.keySet());
+        check(grammar.contains("закрой анти гравити") && grammar.contains("открой анти гравити")
+            && grammar.contains("закрой дис корд") && grammar.contains("кроме гравити")
+            && !grammar.contains("закрой антигравити"), "use words in the local Vosk model");
+        for (String key : Commands.KEYS)
+            if (Commands.program(map.get(key))) {
+                check(!Commands.app(key).isEmpty(), "missing default app: " + key);
+                program(Commands.spoken(key), Commands.spoken(key), map.get(key), Commands.app(key));
+            }
+        for (String phrase : new String[] {"Закрой Antigravity!", "закрыть анти гравити", "закрой гравити",
+            "закройте Google Antigravity", "закрой пожалуйста антигравити на компьютере",
+            "пожалуйста закрой программу анти гравити", "закрой окно антигравити пожалуйста"})
+            program(phrase, "", Commands.CLOSE, "antigravity");
+        // Actual pairs from the free and grammar-based decoders on the same audio.
+        program("закрой анди гравити", "закрой анти гравити", Commands.CLOSE, "antigravity");
+        program("закроете гравити", "закрой анти гравити", Commands.CLOSE, "antigravity");
+        program("открой ленте гравити", "открой анти гравити", Commands.OPEN, "antigravity");
+        program("открой файла", "открой файлы", Commands.OPEN, "files");
+        program("запусти с тем", "запусти стим", Commands.OPEN, "steam");
+        program("закрой диска рт", "закрой дис корд", Commands.CLOSE, "discord");
+        program("открой дискорд", "", Commands.OPEN, "discord");
+        program("закрой телеграмм", "", Commands.CLOSE, "telegram");
+        for (String[] pair : new String[][] {
+            {"кроме гравити", "закрой анти гравити"}, {"кроме анти гравити", "открой анти гравити"},
+            {"всё кроме гравити", ""}, {"закрой всё кроме гравити", "закрой гравити"},
+            {"крой гравити", "открой гравити"}, {"гравити", "закрой гравити"},
+            {"открой анти гравити", "закрой анти гравити"}, {"закрой анти гравити", "открой анти гравити"},
+            {"закрой анти гравити", "[unk] открой гравити"}, {"закрой стим", "не закрывай стим"},
+            {"открой браузер", "закрой браузер"}, {"проводник", "закрой проводник"},
+            {"браузер", "не открывай браузер"}, {"ладно открой стим", "не открывай стим"},
+            {"ладно проводник", "все кроме проводника"}, {"открой антигравити", "не открой анти гравити"},
+            {"закрой анди гравити", ""}, {"закрой блокнот", "закрой телеграм"},
+            {"закрой гравити", "кроме гравити"}, {"закрой антивирус", "закрой анти гравити"},
+            {"закрой анти гравити и открой стим", "закрой анти гравити"},
+            {"закрой браузер", ""}, {"закрой проводник", ""}, {"закрой программу", ""},
+            {"закрой [unk] гравити", "закрой анти гравити"}, {"", "закрой анти гравити"}
+        })
+            check(Router.resolve(pair[0], pair[1], map).type == Router.Type.RETRY,
+                "ambiguous command must stay local: " + Arrays.toString(pair));
+        for (String phrase : new String[] {"не закрой гравити", "не закрывай антигравити",
+            "не надо закрывать анти гравити", "не открой гравити", "не открывай антигравити"})
+            check(Router.resolve(phrase, "открой анти гравити", map).type == Router.Type.END, phrase);
+        check(Router.resolve("что такое антигравити", "", map).type == Router.Type.FREE,
+            "questions are not program commands");
+        Map<String, Integer> custom = new LinkedHashMap<>(map);
+        custom.put("закрой игру", Commands.CLOSE);
+        custom.put("игра", Commands.OPEN);
+        check(Router.resolve("игра", "не запускай", custom).type == Router.Type.RETRY, "custom launch veto");
+        custom.put("закрой антигравити", Commands.OPEN);
+        custom.put("открой стим", Commands.CLOSE);
+        check(Router.resolve("закрой игру", "", custom).type == Router.Type.LOCAL, "exact custom close");
+        for (String phrase : new String[] {"закрой антигравити", "закрой гравити", "открой стим", "запусти стим"})
+            check(Router.resolve(phrase, "", custom).type == Router.Type.RETRY, "incompatible action: " + phrase);
+        String legacy = "u123456789abc";
+        Map<String, String> apps = Commands.catalog("bad/id|Other;" + legacy + "|Antigravity;calc|Калькулятор");
+        check(apps.size() == 2 && legacy.equals(Commands.target("antigravity", apps))
+            && "askantigravity".equals(Commands.prompt(legacy, apps.get(legacy))), "custom Antigravity");
+        apps.put("u0123456789ab", "Antigravity");
+        check(Commands.target("antigravity", apps).isEmpty() && Commands.target(legacy, apps).equals(legacy),
+            "never guess between two custom entries");
+        apps.put("antigravity", "Antigravity");
+        check("antigravity".equals(Commands.target("antigravity", apps)), "prefer built-in ID");
+    }
     static void connection() {
         Map<String, Object> saved = new HashMap<>();
         saved.put("cmd/открой стим", 6);
@@ -419,6 +507,7 @@ public class TestAssistant {
     public static void main(String[] args) throws Exception {
         map.putAll(Commands.actions(Collections.emptyMap()));
         connection();
+        programs();
         pc("Проводник", "files", "");
         pc("браузер", "browser", "");
         pc("диск си", "drive", "C");

@@ -263,6 +263,8 @@ public class Loopback {
                 ui("profile", "model-phone True");
                 String catalog = Link.request(ip, first, "LIST");
                 expect(!catalog.contains("browser|") && catalog.contains("notepad|Блокнот"));
+                expect("UNAVAILABLE".equals(Link.request(ip, first, "CLOSE:files")));
+                expect("MISSING".equals(Link.request(ip, first, "CLOSE:unknown")));
                 for (String cmd : new String[] {"OPEN:browser", "DO:browser", "DO:youtube",
                          PcAction.make("youtube_play", "факты о лифтах").wire(), "OPEN:unknown"})
                     expect("UNAVAILABLE".equals(Link.request(ip, first, cmd)));

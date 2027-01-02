@@ -98,6 +98,14 @@ sealed class BrowserSettings {
         }
     }
     public int Count { get { return options.Count; } }
+    internal bool IsBrowser(string path) {
+        // Portable copies may be added as custom EXEs without registering
+        // themselves as URL handlers in Windows.
+        return options.Exists(c => String.Equals(c.Path, path, StringComparison.OrdinalIgnoreCase)) ||
+            Regex.IsMatch(Path.GetFileName(path),
+                @"\A(?:chrome|msedge|firefox|brave|vivaldi|opera|browser|iexplore|chromium)\.exe\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
     static string Program(string relative) {
         foreach (Environment.SpecialFolder known in new[] {
                      Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86,

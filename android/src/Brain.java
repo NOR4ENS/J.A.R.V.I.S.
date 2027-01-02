@@ -8,7 +8,7 @@ import javax.net.ssl.HttpsURLConnection;
 import org.json.*;
 
 final class Brain {
-    private static final String USER_AGENT = "JARVIS/0.5.1";
+    private static final String USER_AGENT = "JARVIS/0.5.2";
     static final String ENDPOINT = "https://api.keyruo.com/v1/responses", MODEL = "gpt-6.3-astra";
     static final String[] LEVELS = {"auto", "low", "medium", "high", "xhigh", "default"};
     static final int MAX_ACTIONS = 4, MAX_SAY = 600;

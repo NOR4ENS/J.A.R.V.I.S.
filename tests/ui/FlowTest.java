@@ -764,18 +764,164 @@ public class FlowTest {
         tap("Команды");
         assertNotNull(find(root,"посчитай"));
     }
+    @Test public void closeScenarioRequiresCompatibleProgramAndSurvivesRotation() {
+        a.p.edit().putString("catalog","files|Проводник;browser|Браузер;u123456789abc|Antigravity").apply();
+        a.refresh();
+        tap("Команды");
+        search("Antigravity");
+        assertNotNull(find(root,"открой антигравити"));
+        tap("закрой антигравити");
+        View d = dialog();
+        Spinner action = first(d,Spinner.class);
+        assertEquals("Закрыть программу с подтверждением", action.getSelectedItem());
+        assertEquals("Antigravity", visible(d,Spinner.class).get(1).getSelectedItem());
+        action.setSelection(Commands.OPEN);
+        click(d,"Сохранить");
+        assertSame(d,dialog());
+        assertFalse(a.p.contains("cmd/закрой антигравити"));
+        click(d,"Закрыть");
+        tap("Добавить фразу");
+        d = dialog();
+        first(d,Spinner.class).setSelection(Commands.CLOSE);
+        idle(120);
+        EditText phrase = first(d,EditText.class);
+        phrase.setText("закрой редактор");
+        Spinner apps = visible(d,Spinner.class).get(1);
+        for (int i = 0; i < 3; i++) {
+            apps.setSelection(i); // No selection, Explorer, browser.
+            click(d,"Сохранить");
+            assertSame(d,dialog());
+            assertFalse(a.p.contains("cmd/закрой редактор"));
+        }
+        apps.setSelection(3);
+        for (String verb : List.of("открой","откройте","открывай")) {
+            phrase.setText(verb+" редактор");
+            click(d,"Сохранить");
+            assertSame(d,dialog());
+            assertFalse(a.p.contains("cmd/"+verb+" редактор"));
+        }
+        phrase.setText("закрой редактор");
+        recreate();
+        d = dialog();
+        assertEquals(Commands.CLOSE,first(d,Spinner.class).getSelectedItemPosition());
+        assertEquals("Antigravity",visible(d,Spinner.class).get(1).getSelectedItem());
+        click(d,"Сохранить");
+        closed();
+        assertEquals(Commands.CLOSE,a.p.getInt("cmd/закрой редактор",-1));
+        assertEquals("u123456789abc",a.p.getString("app/закрой редактор",""));
+        assertNotNull(find(root,"закрой редактор"));
+    }
+
+    // Keep the actual confirmation logic. Only replace I/O at the speech and transport boundaries.
+    static class ProgramEar extends Ear {
+        static final String KEY = "A".repeat(64);
+        final List<String> events = new ArrayList<>();
+        String list = "antigravity|Antigravity", reply = "OK", answer = "отмена";
+        Runnable onAnswer = () -> {};
+        ProgramEar(android.content.SharedPreferences prefs) {
+            p = prefs;
+            p.edit().putString("ip","192.168.1.20").apply();
+        }
+        @Override String programRequest(String ip, String key, String verb) throws Exception {
+            assertEquals("192.168.1.20",ip);
+            assertEquals(KEY,key);
+            events.add(verb);
+            if (!verb.equals("LIST")) return reply;
+            if (list == null) throw new java.net.SocketTimeoutException();
+            return list;
+        }
+        @Override void say(String name) { events.add(name); }
+        @Override String hear(org.vosk.Recognizer recognizer, int mode) {
+            assertEquals(2,mode);
+            assertTrue(last, last.contains("Подтверждаю") && last.contains("Отмена"));
+            events.add("hear");
+            onAnswer.run();
+            return answer;
+        }
+        boolean closeApp() throws Exception { return program(Commands.CLOSE,"закрой антигравити",KEY); }
+    }
+    @Test public void closeNeedsExplicitConfirmationAfterFreshLookup() throws Exception {
+        a.p.edit().putString("catalog","antigravity|Antigravity").apply();
+        for (String answer : List.of("", "отмена", "да", "не подтверждаю", "подтверждаю")) {
+            ProgramEar ear = new ProgramEar(a.p);
+            ear.list = "u123456789abc|Antigravity";
+            ear.answer = answer;
+            boolean accepted = answer.equals("подтверждаю");
+            assertEquals(accepted,ear.closeApp());
+            assertEquals(List.of("LIST","askantigravity","hear",accepted ? "CLOSE:u123456789abc" : "cancel"),
+                ear.events);
+        }
+        ProgramEar ear = new ProgramEar(a.p);
+        ear.answer = "подтверждаю";
+        ear.onAnswer = () -> a.p.edit().putString("ip","192.168.1.21").apply();
+        assertFalse(ear.closeApp());
+        assertEquals(List.of("LIST","askantigravity","hear"),ear.events);
+        a.p.edit().putString("deviceToken","first-pairing").apply();
+        ProgramEar rebound = new ProgramEar(a.p);
+        rebound.answer = "подтверждаю";
+        rebound.onAnswer = () -> a.p.edit().putString("deviceToken","second-pairing").apply();
+        assertFalse(rebound.closeApp());
+        assertEquals(List.of("LIST","askantigravity","hear"),rebound.events);
+    }
+    @Test public void closeRejectsStaleAbsentOrAmbiguousTargetsBeforePrompting() throws Exception {
+        a.p.edit().putString("catalog","antigravity|Antigravity").apply();
+        ProgramEar ear = new ProgramEar(a.p);
+        assertFalse(ear.program(Commands.CLOSE,"закрой антигравити",""));
+        assertEquals(List.of("pair"),ear.events);
+        ear.events.clear();
+        ear.list = null;
+        assertFalse(ear.closeApp());
+        assertEquals(List.of("LIST","offline"),ear.events);
+        ear.events.clear();
+        ear.list = "calc|Калькулятор";
+        assertFalse(ear.closeApp());
+        assertEquals(List.of("LIST","updatepc"),ear.events);
+        ear.events.clear();
+        ear.list = "u123456789abc|Antigravity;u987654321abc|Antigravity";
+        assertFalse(ear.closeApp());
+        assertEquals(List.of("LIST","clarifyapp"),ear.events);
+        ear.events.clear();
+        a.p.edit().putString("app/закрой антигравити","uabcdef123456").apply();
+        ear.list = "antigravity|Antigravity";
+        assertFalse(ear.closeApp());
+        assertEquals(List.of("LIST","clarifyapp"),ear.events);
+        for (String id : List.of("browser","files","invalid/path")) {
+            ear.events.clear();
+            a.p.edit().putString("app/закрой антигравити",id).apply();
+            assertFalse(ear.closeApp());
+            assertEquals(List.of("clarifyapp"),ear.events);
+        }
+    }
+    @Test public void closeReportsWindowStateWithoutRetryingOrOpening() throws Exception {
+        for (String reply : List.of("NOTRUNNING","AMBIGUOUS","MISSING","UNAVAILABLE")) {
+            ProgramEar ear = new ProgramEar(a.p);
+            ear.answer = "подтверждаю";
+            ear.reply = reply;
+            assertFalse(ear.closeApp());
+            String feedback = reply.matches("NOTRUNNING|AMBIGUOUS") ? reply.toLowerCase(Locale.ROOT) : "missing";
+            assertEquals(List.of("LIST","askantigravity","hear","CLOSE:antigravity",feedback),ear.events);
+        }
+    }
+    @Test public void openDoesNotRequireCloseConfirmation() throws Exception {
+        ProgramEar ear = new ProgramEar(a.p);
+        assertTrue(ear.program(Commands.OPEN,"открой антигравити",ProgramEar.KEY));
+        assertEquals(List.of("LIST","OPEN:antigravity"),ear.events);
+        ear.events.clear();
+        assertTrue(ear.program(Commands.OPEN,"открой калькулятор",ProgramEar.KEY));
+        assertEquals(List.of("OPEN:calc"),ear.events);
+    }
     @Test public void actionSearchAndClearThenBack() {
         tap("Команды");
         search("назвать время");
         assertNotNull(find(root,"сколько времени"));
         assertNotNull(find(root,"который час"));
-        assertNotNull(find(root,"2 / 22"));
+        assertNotNull(find(root,"2 / "+Commands.KEYS.length));
         tap("Очистить поиск");
         assertAllCommands();
         assertNull(find(root,"Очистить поиск"));
         search("  «Я пришел»  ");
         assertNotNull(find(root,"я пришёл"));
-        assertNotNull(find(root,"1 / 22"));
+        assertNotNull(find(root,"1 / "+Commands.KEYS.length));
         a.onBackPressed();
         idle(200);
         assertEquals(0,first(root,EditText.class).length());

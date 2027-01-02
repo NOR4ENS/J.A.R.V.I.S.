@@ -24,7 +24,7 @@ partial class JarvisPC {
     }
     string SyncInstructions() {
         string action = profiles.Profile == null ? "Отправить настройки телефона" : "Использовать настройки ПК";
-        return "На Android 0.5.1 откройте «Настройки → Синхронизация API → " + action + "» для первого обмена.";
+        return "На Android 0.5.1 или новее откройте «Настройки → Синхронизация API → " + action + "» для первого обмена.";
     }
     bool filling, edited, contacting;
     string loadedRevision;

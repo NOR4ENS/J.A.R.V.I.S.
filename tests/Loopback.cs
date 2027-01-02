@@ -21,6 +21,50 @@ partial class JarvisPC {
 
 // This harness is compiled only against the isolated transport fixture in tests/loopback.py.
 class Loopback {
+    sealed class Editor : Form {
+        protected override bool ShowWithoutActivation { get { return true; } }
+        public Editor() {
+            // ShowInTaskbar=false gives the window a hidden owner. We need an
+            // ownerless top-level window so it behaves like a standalone editor.
+            FormBorderStyle = FormBorderStyle.FixedToolWindow;
+            Opacity = 0;
+        }
+    }
+    // Only the private test binary's own windows are ever targeted.
+    static void CheckClose() {
+        string path = Application.ExecutablePath;
+        using (var first = new Editor())
+        using (var second = new Editor()) {
+            int requests = 0;
+            first.FormClosing += (s,e) => { requests++; e.Cancel = requests == 1; };
+            if (ProgramWindows.RequestClose(path) != "NOTRUNNING") throw new Exception("no visible editor");
+            first.Show();
+            second.Show();
+            Application.DoEvents();
+            if (ProgramWindows.RequestClose(path) != "AMBIGUOUS") throw new Exception("two editor windows");
+            second.Hide();
+            if (ProgramWindows.RequestClose(Path.Combine(Path.GetDirectoryName(path), "other", Path.GetFileName(path))) != "NOTRUNNING")
+                throw new Exception("same file name in a different directory");
+            // Simulate a modal Save dialog. It must not receive WM_CLOSE
+            // itself and the blocked editor must stay open.
+            second.Show(first);
+            first.Enabled = false;
+            Application.DoEvents();
+            if (ProgramWindows.RequestClose(path) != "UNAVAILABLE") throw new Exception("modal editor");
+            Application.DoEvents();
+            if (!second.Visible || requests != 0) throw new Exception("save dialog dismissed");
+            second.Hide();
+            first.Enabled = true;
+            Application.DoEvents();
+            if (requests != 0 || ProgramWindows.RequestClose(path) != "OK") throw new Exception("close request");
+            Application.DoEvents();
+            if (requests != 1 || !first.Visible) throw new Exception("editor did not get to veto closing");
+            if (ProgramWindows.RequestClose(path) != "OK") throw new Exception("second close request");
+            Application.DoEvents();
+            if (requests != 2 || !first.IsDisposed || ProgramWindows.RequestClose(path) != "NOTRUNNING")
+                throw new Exception("confirmed close did not dismiss the editor");
+        }
+    }
     static int checks, notifications;
     static Task<Version> feed = Task.FromResult(UpdateFeed.Installed);
     static Task<Version> Fetch() {
@@ -200,6 +244,7 @@ class Loopback {
         JarvisPC.Dependencies();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        if (args[0] == "first") CheckClose();
         using (var tray = new Tray())
         using (var ui = new JarvisPC(tray, Fetch, v => notifications++)) {
             ui.ShowInTaskbar = false;

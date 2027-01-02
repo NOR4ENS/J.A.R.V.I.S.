@@ -34,7 +34,19 @@ class Programs {
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), path);
     }
 
-    public Programs(string directory) {
+    static string AntigravityPath() {
+        foreach (string root in new[] { Local("Programs"),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }) {
+            if (String.IsNullOrEmpty(root)) continue;
+            string candidate = Path.Combine(root, @"Antigravity\Antigravity.exe");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    public Programs(string directory) : this(directory, AntigravityPath()) { }
+    internal Programs(string directory, string antigravity, bool readSettings = true) {
         file = Path.Combine(directory, "programs.txt");
         string x86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
         Browser = new BrowserSettings(directory);
@@ -58,20 +70,38 @@ class Programs {
                 if (Add("discord", "Discord", Path.Combine(dirs[n], "Discord.exe"), false))
                     break;
         }
-        if (File.Exists(file))
+        if (readSettings && File.Exists(file))
             foreach (string row in File.ReadAllLines(file)) {
                 string[] pair = row.Split('|');
                 if (pair.Length != 2)
                     continue;
-                if (pair[0] == "disable")
+                if (pair[0] == "disable") {
                     Items.RemoveAll(x => x.Id == pair[1]);
-                else if (System.Text.RegularExpressions.Regex.IsMatch(pair[0], "^u[0-9a-f]{12}$"))
+                    if (pair[1] == "antigravity") antigravity = null;
+                } else if (System.Text.RegularExpressions.Regex.IsMatch(pair[0], "^u[0-9a-f]{12}$"))
                     Add(pair[0], Path.GetFileNameWithoutExtension(pair[1]), pair[1], true);
             }
+        // Keep previously paired custom IDs and all 16 existing slots on upgrade.
+        if (antigravity != null && !Items.Exists(x => x.Custom && IsAntigravity(x.FileName)))
+            Add("antigravity", "Antigravity", antigravity, false);
+    }
+    static bool IsAntigravity(string path) {
+        return String.Equals(Path.GetFileName(path), "Antigravity.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal string AddCustom(string path) {
+        // Existing custom copies take precedence on load. Never let an interactive
+        // addition silently replace the built-in target on the next startup.
+        if (IsAntigravity(path) && Enabled("antigravity"))
+            return "Чтобы выбрать другую копию Antigravity, сначала уберите стандартную из списка.";
+        if (!Add("u" + Guid.NewGuid().ToString("N").Substring(0, 12),
+                 Path.GetFileNameWithoutExtension(path), path, true))
+            return "Выберите локальную программу, которой ещё нет в списке.";
+        return null;
     }
 
     static readonly string[] builtins = { "steam",   "files", "browser", "telegram",
-                                          "notepad", "calc",  "discord" };
+                                          "notepad", "calc",  "discord", "antigravity" };
     bool Add(string id, string name, string path, bool custom) {
         if (Items.Count >= 16 || !System.Text.RegularExpressions.Regex.IsMatch(path, @"^[a-zA-Z]:\\") ||
             !File.Exists(path) || !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
@@ -116,15 +146,27 @@ class Programs {
         }
     }
 
+    public string Close(string id) {
+        var item = Items.Find(x => x.Id == id);
+        if (item == null) return "MISSING";
+        if (id == "files" || id == "browser" ||
+            String.Equals(Path.GetFileName(item.FileName), "explorer.exe", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(item.FileName, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase) ||
+            Browser.IsBrowser(item.FileName))
+            return "UNAVAILABLE";
+        if (!File.Exists(item.FileName)) return "MISSING";
+        return ProgramWindows.RequestClose(item.FileName);
+    }
+
     public void Manage(Form owner) {
         using (var d =
-                   new Form { Text = "Программы для голосового запуска", ClientSize = new Size(720, 400),
+                   new Form { Text = "Голосовое управление программами", ClientSize = new Size(720, 400),
                               StartPosition = FormStartPosition.CenterParent, Font = new Font("Segoe UI", 10),
                               FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false,
                               MinimizeBox = false }) {
             var info =
-                new Label { Text = "На телефоне откройте «Программы на ПК» → «Обновить список с ПК». " +
-                                   "Выберите программу и задайте фразу, например «открой игру»." };
+                new Label { Text = "На телефоне откройте «Программы на ПК» → «Обновить список с ПК».\n" +
+                                   "Закрыть можно одно окно разрешённой программы, кроме браузера и Проводника." };
             info.SetBounds(15, 14, 690, 48);
             d.Controls.Add(info);
             var list = new ListBox { HorizontalScrollbar = true };
@@ -157,9 +199,9 @@ class Programs {
                                                     CheckFileExists = true, Multiselect = false }) {
                     if (f.ShowDialog(d) != DialogResult.OK)
                         return;
-                    if (!Add("u" + Guid.NewGuid().ToString("N").Substring(0, 12),
-                             Path.GetFileNameWithoutExtension(f.FileName), f.FileName, true)) {
-                        MessageBox.Show(d, "Выберите локальную программу, которой ещё нет в списке.");
+                    string error = AddCustom(f.FileName);
+                    if (error != null) {
+                        MessageBox.Show(d, error);
                         return;
                     }
                     Save();
@@ -176,18 +218,19 @@ class Programs {
             };
             reset.Click += (s, e) => {
                 var custom = Items.FindAll(x => x.Custom);
-                if (custom.Count > 9) {
+                var defaults = new Programs(Path.GetDirectoryName(file), AntigravityPath(), false);
+                defaults.Items.RemoveAll(dflt => custom.Exists(x =>
+                    String.Equals(x.FileName, dflt.FileName, StringComparison.OrdinalIgnoreCase) ||
+                    (dflt.Id == "antigravity" && IsAntigravity(x.FileName))));
+                if (custom.Count + defaults.Items.Count > 16) {
                     MessageBox.Show(
-                        d, "Оставьте не более 9 собственных программ, чтобы хватило места для стандартных.");
+                        d, "Для стандартных программ нужно освободить мест в списке: " +
+                           (custom.Count + defaults.Items.Count - 16) + ".");
                     return;
                 }
-                File.WriteAllText(file, "");
-                var defaults = new Programs(Path.GetDirectoryName(file));
                 Items.Clear();
                 Items.AddRange(defaults.Items);
-                foreach (var item in custom)
-                    if (Items.Count < 16)
-                        Add(item.Id, item.Name, item.FileName, true);
+                Items.AddRange(custom);
                 Save();
                 refresh();
             };

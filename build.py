@@ -80,6 +80,7 @@ def voices():
     phrases = json.loads((VOICE / 'phrases.json').read_text('utf-8'))
     numbers = {f'n{i}' for i in range(60)}
     prompts = set('listen boot low high fine hello no online offline pair ask cancel sleep off ok time exact specs missing'.split())
+    prompts.update('askclose askantigravity asktelegram askdiscord asknotepad askcalc asksteam notrunning ambiguous updatepc closerequest clarifyapp'.split())
     if phrases.keys() != numbers | prompts:
         raise ValueError('Unexpected or missing voice IDs')
     clips = [VOICE / 'default' / f'{name}.wav' for name in phrases]

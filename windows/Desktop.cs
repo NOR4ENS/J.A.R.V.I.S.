@@ -224,7 +224,7 @@ partial class JarvisPC {
         Btn(pair, devicesButton, "Доверенные телефоны", 20, 147, 342, 45, false);
         var tools = Tile(pages[2], 0, 0, 684, 121);
         Caption(tools, "Голосовые команды", 22, 12, 620, 31, 19, Ink);
-        Btn(tools, apps, "Программы для запуска", 22, 55, 272, 44, false);
+        Btn(tools, apps, "Разрешённые программы", 22, 55, 272, 44, false);
         Btn(tools, browser, "Браузер и YouTube", 306, 55, 356, 44, false);
         var boot = Tile(pages[2], 0, 135, 684, 121);
         Caption(boot, "Запуск Windows", 22, 12, 635, 31, 19, Ink);

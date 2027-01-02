@@ -45,7 +45,7 @@ public class TestLink {
                 throw new AssertionError("Malformed pairing code accepted");
         }
         try (PrintWriter out = new PrintWriter("vectors.txt", "US-ASCII")) {
-            for (String cmd : new String[] {"PING", "OFF", "LIST", "OPEN:files"}) {
+            for (String cmd : new String[] {"PING", "OFF", "LIST", "OPEN:files", "CLOSE:antigravity"}) {
                 String s = cmd + " 2000000000 " + UUID.randomUUID();
                 out.println(s + " " + Link.tag(key, s) + "|" + Link.tag(key, "OK " + s));
             }

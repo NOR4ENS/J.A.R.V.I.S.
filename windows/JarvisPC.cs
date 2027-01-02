@@ -16,8 +16,8 @@ using System.Threading.Tasks;
 [assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly:System.Reflection.AssemblyTitle("J.A.R.V.I.S. PC")]
 [assembly:System.Reflection.AssemblyProduct("J.A.R.V.I.S.")]
-[assembly:System.Reflection.AssemblyVersion("0.5.1.0")]
-[assembly:System.Reflection.AssemblyFileVersion("0.5.1.0")]
+[assembly:System.Reflection.AssemblyVersion("0.5.2.0")]
+[assembly:System.Reflection.AssemblyFileVersion("0.5.2.0")]
 
 class Protocol {
     public static string Tag(string k, string msg) {
@@ -48,7 +48,7 @@ class Protocol {
         Guid g;
         if (a.Length != 4 ||
             (a[0] != "PING" && a[0] != "OFF" && a[0] != "LIST" &&
-             !System.Text.RegularExpressions.Regex.IsMatch(a[0], @"\AOPEN:[a-z0-9]{1,16}\z") &&
+             !System.Text.RegularExpressions.Regex.IsMatch(a[0], @"\A(?:OPEN|CLOSE):[a-z0-9]{1,16}\z") &&
              !a[0].StartsWith("JOIN:", StringComparison.Ordinal) &&
              !a[0].StartsWith("SYNC:", StringComparison.Ordinal) && PcAction.Parse(a[0]) == null) ||
             !long.TryParse(a[1], out t) || t < now - 45 || t > now + 45 ||
@@ -104,7 +104,7 @@ partial class JarvisPC : Form {
     readonly ComboBox ips = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly Button enable = new JarvisButton { Text = "Разрешить связь", BackColor = Color.Aquamarine,
                                                 ForeColor = Color.Black, FlatStyle = FlatStyle.Flat };
-    readonly Button apps = new JarvisButton { Text = "Программы для запуска", FlatStyle = FlatStyle.Flat };
+    readonly Button apps = new JarvisButton { Text = "Разрешённые программы", FlatStyle = FlatStyle.Flat };
     readonly Button showCode =
         new JarvisButton { Text = "Показать QR-код", Enabled = false, FlatStyle = FlatStyle.Flat };
     IPAddress bound;
@@ -751,6 +751,17 @@ partial class JarvisPC : Form {
                             if (state != "OK")
                                 response = Protocol.Tag(secret, state + " " + msg);
                             status.Text = Describe(state);
+                            return;
+                        }
+                        if (command.StartsWith("CLOSE:", StringComparison.Ordinal)) {
+                            string state = programs.Close(command.Substring(6));
+                            if (state != "OK")
+                                response = Protocol.Tag(secret, state + " " + msg);
+                            status.Text = state == "OK" ? "Запрос на закрытие отправлен. Проверьте, нужно ли сохранить изменения."
+                                : state == "NOTRUNNING" ? "Открытого окна программы нет."
+                                : state == "AMBIGUOUS" ? "У программы несколько окон. Выберите нужное на ПК."
+                                : state == "MISSING" ? "Проверьте список разрешённых программ."
+                                : "Не удалось отправить запрос на закрытие окна.";
                             return;
                         }
                         if (command.StartsWith("OPEN:", StringComparison.Ordinal)) {

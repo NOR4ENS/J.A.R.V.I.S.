@@ -660,25 +660,20 @@ public class Main extends Activity {
     }
 
     LinkedHashMap<String, String> catalog() {
-        LinkedHashMap<String, String> apps = new LinkedHashMap<>();
-        for (String entry : p.getString("catalog", "").split(";")) {
-            int bar = entry.indexOf('|');
-            if (bar > 0 && entry.substring(0, bar).matches("[a-z0-9]{1,16}"))
-                apps.put(entry.substring(0, bar), entry.substring(bar + 1));
-        }
-        return apps;
+        return Commands.catalog(p.getString("catalog", ""));
     }
 
     String appName(String s) {
-        String label = catalog().get(p.getString("app/" + s, Commands.app(s)));
-        return label == null ? "недоступно" : label;
+        Map<String, String> apps = catalog();
+        String id = Commands.target(p.getString("app/" + s, Commands.app(s)), apps);
+        return apps.getOrDefault(id, "обновите список с ПК");
     }
 
     void programs() {
         LinearLayout l = inner();
         line(l,
-            "В Jarvis PC нажмите «Программы для запуска», чтобы добавить или убрать программу. Здесь "
-                + "обновите список, выберите программу и напишите, например, «открой игру».",
+            "В Jarvis PC откройте «Система → Разрешённые программы». Здесь обновите список и выберите "
+                + "программу. Для Antigravity уже есть команды «открой антигравити» и «закрой антигравити».",
             15, SUB, 4);
         if (catalog().isEmpty())
             line(l, "Подключите Jarvis PC и загрузите список разрешённых программ.", 14, MINT, 3);
@@ -811,7 +806,7 @@ public class Main extends Activity {
                 "После «Джарвис» скажите именно эту фразу. Название программы произносить не обязательно.",
                 14, MINT, 6);
         }
-        int initialAction = preselected != null ? 9 : Ear.actions(p).getOrDefault(old, 6);
+        int initialAction = preselected != null ? Commands.OPEN : Ear.actions(p).getOrDefault(old, 6);
         Spinner sp = choice(l, "Действие", Ear.labels, draft.getInt("action", initialAction));
         LinkedHashMap<String, String> available = catalog();
         List<String> ids = new ArrayList<>(available.keySet());
@@ -819,12 +814,13 @@ public class Main extends Activity {
         ids.add(0, "");
         names.add(0, "Выберите программу");
         String existing = preselected != null ? preselected : p.getString("app/" + old, Commands.app(old));
-        Spinner apps = choice(l, "", names.toArray(new String[0]), ids.indexOf(draft.getString("app", existing)));
+        Spinner apps = choice(l, "", names.toArray(new String[0]),
+            Math.max(0, ids.indexOf(Commands.target(draft.getString("app", existing), available))));
         apps.setContentDescription("Программа на ПК");
-        apps.setVisibility(sp.getSelectedItemPosition() == 9 ? View.VISIBLE : View.GONE);
+        apps.setVisibility(Commands.program(sp.getSelectedItemPosition()) ? View.VISIBLE : View.GONE);
         sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onItemSelected(AdapterView<?> parent, View v, int index, long row) {
-                apps.setVisibility(index == 9 ? View.VISIBLE : View.GONE);
+                apps.setVisibility(Commands.program(index) ? View.VISIBLE : View.GONE);
             }
             public void onNothingSelected(AdapterView<?> parent) {}
         });
@@ -847,7 +843,7 @@ public class Main extends Activity {
         removeSound.setVisibility(picked.isEmpty() ? View.GONE : View.VISIBLE);
         line(l,
             "Выберите файл до 30 секунд. Для часов и выключения звук сыграет в конце, для остальных "
-                + "действий заменит ответ. Выключение требует отдельного подтверждения. Для своих фраз "
+                + "действий заменит ответ. Для закрытия окна и выключения ПК скажите «Подтверждаю». Для своих фраз "
                 + "используйте слова из словаря Vosk.",
             13, SUB, 8);
         AlertDialog d = dialog("Сценарий", l);
@@ -883,8 +879,16 @@ public class Main extends Activity {
                 toast("Такая фраза уже есть");
                 return;
             }
-            if (a == 9 && apps.getSelectedItemPosition() < 1) {
+            if (Commands.program(a) && apps.getSelectedItemPosition() < 1) {
                 toast("Выберите программу из списка");
+                return;
+            }
+            if (a == Commands.CLOSE && ids.get(apps.getSelectedItemPosition()).matches("browser|files")) {
+                toast("Закрытие браузера и Проводника недоступно");
+                return;
+            }
+            if (Router.conflictingAction(s, a)) {
+                toast("Проверьте, что действие совпадает с фразой");
                 return;
             }
             if (Commands.cancel(s) || PcAction.end(s)) {
@@ -892,7 +896,7 @@ public class Main extends Activity {
                 return;
             }
             SharedPreferences.Editor ed = p.edit().putInt("cmd/" + s, a);
-            if (a == 9)
+            if (Commands.program(a))
                 ed.putString("app/" + s, ids.get(apps.getSelectedItemPosition()));
             else
                 ed.remove("app/" + s);

@@ -20,7 +20,8 @@ public class Ear extends Service {
     static final String[] labels = {"Включить ПК", "Тихий режим • переключить", "Назвать время",
         "Выключить ПК с подтверждением", "Приветствие и запуск ПК", "Ответить «Как дела?»",
         "Ответить «Выполняю, сэр»", "Только мой звук", "Пожелать спокойной ночи и выключить ПК",
-        "Открыть программу на ПК", "Назвать характеристики ПК", "Проверить связь с ПК"};
+        "Открыть программу на ПК", "Назвать характеристики ПК", "Проверить связь с ПК",
+        "Закрыть программу с подтверждением"};
     static final String[] defaults = Commands.KEYS;
     static String norm(String s) {
         return Commands.norm(s);
@@ -127,6 +128,9 @@ public class Ear extends Service {
     }
 
     static void sound(Context c, String id, float vol) throws Exception {
+        sound(c, id, vol, null);
+    }
+    static void sound(Context c, String id, float vol, AudioRecord next) throws Exception {
         MediaPlayer mp = new MediaPlayer();
         try {
             if (id.startsWith("content:"))
@@ -147,8 +151,14 @@ public class Ear extends Service {
             int length = mp.getDuration();
             long until = SystemClock.elapsedRealtime() + (length > 0 ? Math.min(30000, length + 550) : 30000);
             while ((!(c instanceof Ear) || !((Ear) c).done) && SystemClock.elapsedRealtime() < until) {
-                if (played.await(40, java.util.concurrent.TimeUnit.MILLISECONDS))
+                if (played.await(next == null ? 40 : 20, TimeUnit.MILLISECONDS))
                     break;
+                // These bundled prompts end with ~80 ms of silence. Start filling the recorder's
+                // buffer during that tail so a quick "закрой" keeps its first consonant.
+                if (next != null && length > 80 && mp.getCurrentPosition() >= length - 80) {
+                    next.startRecording();
+                    next = null;
+                }
             }
         } finally {
             mp.release();
@@ -158,6 +168,13 @@ public class Ear extends Service {
     void say(String name) throws Exception {
         if (!done)
             sound(this, name, p.getBoolean("soft", false) ? .17f : 1f);
+    }
+    void promptCommand(String id) throws Exception {
+        if (done) return;
+        if ("listen".equals(id) || "no".equals(id) || "clarifyapp".equals(id))
+            sound(this, id, p.getBoolean("soft", false) ? .17f : 1f, mic);
+        else
+            say(id);
     }
 
     static boolean selectVoice(TextToSpeech engine) {
@@ -372,6 +389,97 @@ public class Ear extends Service {
         return true;
     }
 
+    String programRequest(String ip, String key, String verb) throws Exception {
+        return Link.request(ip, key, verb);
+    }
+    boolean confirmClose(String question) throws Exception {
+        say(question);
+        return !done && !changed && "подтверждаю".equals(hear(confirm, 2));
+    }
+    boolean program(int action, String phrase, String key) throws Exception {
+        if (key.length() != 64) {
+            last = "Сначала подключите Jarvis PC";
+            say("pair");
+            return false;
+        }
+        boolean close = action == Commands.CLOSE;
+        String ip = p.getString("ip", "");
+        String pairing = p.getString("deviceToken", "");
+        String app = p.getString("app/" + phrase, Commands.app(phrase));
+        if (!app.matches("[a-z0-9]{1,16}") || close && app.matches("browser|files")) {
+            last = "Выберите разрешённую программу в настройках команды";
+            say("clarifyapp");
+            return false;
+        }
+        // Refresh before asking so that the target is the same one the PC actually allows.
+        String name = app;
+        if (close || app.equals("antigravity")) {
+            Map<String, String> apps;
+            try {
+                apps = Commands.catalog(programRequest(ip, key, "LIST"));
+            } catch (Exception e) {
+                last = Link.explain(e);
+                say("offline");
+                return false;
+            }
+            if (done || changed) return false;
+            app = Commands.target(app, apps);
+            name = apps.get(app);
+            if (name == null || name.isEmpty()) {
+                last = app.isEmpty() ? "Несколько копий Antigravity. Выберите программу в карточке команды."
+                    : "Проверьте версию Jarvis PC и список «Система → Разрешённые программы»";
+                say(app.equals("antigravity") ? "updatepc" : "clarifyapp");
+                return false;
+            }
+        }
+        if (close) {
+            last = "Закрыть «" + name + "»? Скажите «Подтверждаю» или «Отмена».";
+            status = "Жду подтверждения";
+            if (!confirmClose(Commands.prompt(app, name)) || done || changed) {
+                last = "Закрытие отменено";
+                if (!done) say("cancel");
+                return false;
+            }
+        }
+        if (done || changed || !ip.equals(p.getString("ip", ""))
+            || !pairing.equals(p.getString("deviceToken", ""))) return false;
+        status = "Выполняю на ПК…";
+        String reply;
+        try {
+            reply = programRequest(ip, key, (close ? "CLOSE:" : "OPEN:") + app);
+        } catch (Exception e) {
+            // Old PCs ignore CLOSE. Never resend a potentially successful request.
+            if (close && e instanceof java.net.SocketTimeoutException
+                && Link.checkPC(ip, key) == Link.Connection.ONLINE) {
+                last = "ПК на связи, но не подтвердил закрытие. Проверьте окно и версию Jarvis PC (нужна 0.5.2 или новее).";
+                say("updatepc");
+            } else {
+                last = Link.explain(e);
+                say("offline");
+            }
+            return false;
+        }
+        switch (reply) {
+            case "OK":
+                last = close ? "Запрос на закрытие «" + name + "» отправлен. Проверьте, нужно ли сохранить изменения."
+                             : "Запрошен запуск программы на ПК";
+                return true;
+            case "NOTRUNNING":
+                last = "Не вижу открытого окна «" + name + "»";
+                say("notrunning");
+                break;
+            case "AMBIGUOUS":
+                last = "У «" + name + "» несколько окон. Выберите нужное на ПК.";
+                say("ambiguous");
+                break;
+            default:
+                last = close && reply.equals("UNAVAILABLE") ? "Проверьте окно программы и открытые диалоги на ПК"
+                    : "Проверьте список «Система → Разрешённые программы» в Jarvis PC";
+                say("missing");
+        }
+        return false;
+    }
+
     void execute(int action, String phrase) throws Exception {
         String custom = p.getString("sound/" + phrase, "");
         if (p.getBoolean("quiet/" + phrase, false) && action != 1)
@@ -397,33 +505,10 @@ public class Ear extends Service {
             last = "ПК на связи · " + report.detail;
             if (custom.isEmpty())
                 say("online");
-        } else if (action == 9) {
-            String key = CloudPrefs.device(p);
-            if (key.length() != 64) {
-                say("pair");
-                return;
-            }
-            String app = p.getString("app/" + phrase, Commands.app(phrase));
-            if (!app.matches("[a-z0-9]{1,16}")) {
-                say("missing");
-                return;
-            }
-            String reply;
-            try {
-                reply = Link.request(p.getString("ip", ""), key, "OPEN:" + app);
-            } catch (Exception e) {
-                last = Link.explain(e);
-                say("offline");
-                return;
-            }
-            if (!"OK".equals(reply)) {
-                last = "Проверьте список программ на ПК";
-                say("missing");
-                return;
-            }
-            last = "Запрошен запуск программы на ПК";
+        } else if (Commands.program(action)) {
+            if (!program(action, phrase, CloudPrefs.device(p))) return;
             if (custom.isEmpty())
-                say("ok");
+                say(action == Commands.CLOSE ? "closerequest" : "ok");
         } else if (action == 10) {
             last = "Описание ПК • свой звук в карточке команды";
             if (custom.isEmpty())
@@ -510,21 +595,27 @@ public class Ear extends Service {
         return hear(rec, mode, null, 8000);
     }
     String heardAlternative = "";
+    boolean clippedStart;
     String hear(Recognizer rec, int mode, Recognizer narrow, long timeout) throws Exception {
         if (done)
             return "";
-        rec.reset();
-        if (narrow != null)
-            narrow.reset();
         heardAlternative = "";
-        status = mode == 0 ? "Жду «Джарвис»" : mode == 1 ? "Слушаю команду…" : "Скажите «подтверждаю»";
+        clippedStart = false;
+        SpeechMatch.Onset onset = mode == 0 ? null : new SpeechMatch.Onset();
         long threshold = p.getInt("threshold", 65);
         long until = SystemClock.elapsedRealtime() + timeout;
         short[] audio = new short[1280];
         short[][] prev = new short[4][1280];
         int pos = 0, count = 0, tail = 0;
-        mic.startRecording();
+        // A settings change may have interrupted the invitation before we entered command mode.
+        if (mode != 1 && mic.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) mic.stop();
+        if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) mic.startRecording();
         try {
+            if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
+                throw new IOException("Микрофон занят");
+            status = mode == 0 ? "Жду «Джарвис»" : mode == 1 ? "Слушаю команду…" : "Скажите «подтверждаю»";
+            rec.reset();
+            if (narrow != null) narrow.reset();
             while (!done && (mode == 0 || SystemClock.elapsedRealtime() < until)) {
                 if (changed)
                     return "";
@@ -533,6 +624,10 @@ public class Ear extends Service {
                     throw new IOException("Микрофон занят");
                 long sum = 0;
                 for (int k = 0; k < n; k++) sum += (long) audio[k] * audio[k];
+                if (onset != null) {
+                    onset.add(audio, n, sum);
+                    clippedStart = onset.clipped();
+                }
                 level = Math.min(1f, (float)Math.sqrt(sum / (double)n) / 1400f);
                 if (mode == 0) {
                     if (sum > n * threshold * threshold) {
@@ -574,7 +669,7 @@ public class Ear extends Service {
                                 && Commands.acceptWake(
                                     value, conf, duration, p.getBoolean("strictWake", true)))
                                 return value;
-                            if (mode == 2 && value.equals("подтверждаю") && conf >= .84 && duration >= .32)
+                            if (mode == 2 && !clippedStart && value.equals("подтверждаю") && conf >= .84 && duration >= .32)
                                 return value;
                         }
                         if (mode == 2)
@@ -594,7 +689,7 @@ public class Ear extends Service {
             return "";
         } finally {
             level = 0;
-            mic.stop();
+            if (mic.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) mic.stop();
         }
     }
     void runAudio() {
@@ -620,7 +715,7 @@ public class Ear extends Service {
                     changed = false;
                     Map<String, Integer> map = actions(p);
                     for (String key : new ArrayList<>(map.keySet())) {
-                        String missing = supported(model, key);
+                        String missing = supported(model, Commands.spoken(key));
                         if (!missing.isEmpty()) {
                             map.remove(key);
                             last = "Нет в словаре • «" + missing + "». Замените фразу.";
@@ -634,9 +729,10 @@ public class Ear extends Service {
                                 continue;
                             status = "Слушаю, сэр";
                             try {
-                                say(p.getString("intro", "listen"));
+                                promptCommand(p.getString("intro", "listen"));
                             } catch (Exception err) {
-                                say("listen");
+                                if (mic.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) mic.stop();
+                                promptCommand("listen");
                             }
                             if (p.getBoolean(CloudPrefs.SPEAK, true) && generatedVoice == null)
                                 initVoice();
@@ -648,7 +744,7 @@ public class Ear extends Service {
                                     break;
                                 if (heard.isEmpty() && (alt.isEmpty() || alt.equals("[unk]")))
                                     break;
-                                Router route = Router.resolve(heard, alt, map);
+                                Router route = Router.resolve(heard, alt, map, clippedStart);
                                 if (route.type == Router.Type.END) {
                                     last = "Диалог завершён";
                                     say("cancel");
@@ -659,7 +755,7 @@ public class Ear extends Service {
                                     last = heard;
                                     int action = map.get(route.phrase);
                                     execute(action, route.phrase);
-                                    if (action == 3 || action == 8 || !p.getBoolean("followUp", true))
+                                    if (action == 3 || action == 8 || action == Commands.CLOSE || !p.getBoolean("followUp", true))
                                         break;
                                     remember(recent, "Пользователь: " + route.phrase);
                                     remember(recent, "Джарвис: " + last);
@@ -685,7 +781,8 @@ public class Ear extends Service {
                                 if (++missed == 1) {
                                     last = "Не разобрал: " + (heard.isEmpty() ? alt : heard);
                                     status = "Повторите, пожалуйста";
-                                    say("no");
+                                    promptCommand(route.type == Router.Type.RETRY && (clippedStart || Router.programFragment(heard, alt))
+                                        ? "clarifyapp" : "no");
                                 } else {
                                     last = "Не разобрал команду. Скажите «Джарвис» ещё раз.";
                                     break;
