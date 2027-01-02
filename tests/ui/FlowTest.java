@@ -817,6 +817,7 @@ public class FlowTest {
         static final String KEY = "A".repeat(64);
         final List<String> events = new ArrayList<>();
         String list = "antigravity|Antigravity", reply = "OK", answer = "отмена";
+        boolean speechAvailable = true;
         Runnable onAnswer = () -> {};
         ProgramEar(android.content.SharedPreferences prefs) {
             p = prefs;
@@ -831,6 +832,11 @@ public class FlowTest {
             return list;
         }
         @Override void say(String name) { events.add(name); }
+        @Override boolean sayGenerated(String text) {
+            assertEquals(last, text);
+            events.add("speak:" + text.substring(0, text.indexOf('?')));
+            return speechAvailable;
+        }
         @Override String hear(org.vosk.Recognizer recognizer, int mode) {
             assertEquals(2,mode);
             assertTrue(last, last.contains("Подтверждаю") && last.contains("Отмена"));
@@ -839,6 +845,69 @@ public class FlowTest {
             return answer;
         }
         boolean closeApp() throws Exception { return program(Commands.CLOSE,"закрой антигравити",KEY); }
+        boolean runCommand(String heard, String narrow) throws Exception {
+            Router route = Router.resolve(heard, narrow, actions(p), false,
+                Commands.catalog(p.getString("catalog","")));
+            assertEquals(Router.Type.APP, route.type);
+            return program(route, KEY);
+        }
+    }
+    static final String BLENDER = "a123456789abcdef|Blender 5.3";
+    @Test public void firstSpokenCommandLoadsProgramsWithoutSavingAScenario() throws Exception {
+        tap("ПК");
+        ProgramEar ear = new ProgramEar(a.p);
+        a.p.edit().putString("deviceToken","test-pair").apply();
+        ear.list = BLENDER;
+        assertTrue(ear.runCommand("открой блендер",""));
+        assertEquals(List.of("LIST","OPEN:a123456789abcdef"),ear.events);
+        idle(100);
+        assertFalse(a.p.contains("cmd/открой блендер"));
+        assertEquals(BLENDER,a.p.getString("catalog",""));
+        assertNotNull(find(root,"Доступно программ  ·  1"));
+        tap("Программы на ПК");
+        assertNotNull(find(dialog(),"Blender 5.3"));
+        assertTrue(labels(dialog()).contains("Открой Блендер"));
+        // Late replies cannot restore a catalog from a previous pairing.
+        AppCatalog.remember(a.p,"192.168.1.20","old-pair","stale|Old");
+        AppCatalog.remember(a.p,"192.168.1.21","test-pair","stale|Old");
+        assertEquals(BLENDER,a.p.getString("catalog",""));
+    }
+    @Test public void changedAndAmbiguousProgramsNeverLaunchFromCache() throws Exception {
+        String other = "a000000000000001|Blender 4.2";
+        for (String current : List.of("",other,BLENDER+";"+other)) {
+            a.p.edit().putString("catalog",BLENDER).apply();
+            ProgramEar ear = new ProgramEar(a.p);
+            ear.list = current;
+            assertFalse(ear.runCommand("открой блендер","открой блендер"));
+            assertEquals(List.of("LIST","clarifyapp"),ear.events);
+        }
+        a.p.edit().remove("catalog").apply();
+        ProgramEar ear = new ProgramEar(a.p);
+        ear.list = "calc|Калькулятор";
+        assertFalse(ear.runCommand("открой блендер",""));
+        assertEquals(List.of("LIST","appmissing"),ear.events);
+    }
+    @Test public void discoveredCloseAndApproximateOpenAskForNamedConfirmation() throws Exception {
+        for (String answer : List.of("отмена","подтверждаю")) {
+            ProgramEar ear = new ProgramEar(a.p);
+            ear.list = BLENDER;
+            a.p.edit().putString("catalog",ear.list).apply();
+            ear.answer = answer;
+            boolean yes = "подтверждаю".equals(answer);
+            assertEquals(yes,ear.runCommand("закрой блендер","закрой блендер"));
+            assertEquals(List.of("LIST","speak:Закрыть «Blender 5.3»","hear",
+                yes ? "CLOSE:a123456789abcdef" : "cancel"),ear.events);
+            ear.events.clear();
+            ear.list = "a000000000000002|Spotify";
+            a.p.edit().putString("catalog",ear.list).apply();
+            assertEquals(yes,ear.runCommand("открой с пути фай","открой спо ти фай"));
+            assertEquals(List.of("LIST","speak:Открыть «Spotify»","hear",
+                yes ? "OPEN:a000000000000002" : "cancel"),ear.events);
+            ear.events.clear();
+            ear.speechAvailable = false;
+            assertFalse(ear.runCommand("открой с пути фай","открой спо ти фай"));
+            assertEquals(List.of("LIST","speak:Открыть «Spotify»","clarifyapp"),ear.events);
+        }
     }
     @Test public void closeNeedsExplicitConfirmationAfterFreshLookup() throws Exception {
         a.p.edit().putString("catalog","antigravity|Antigravity").apply();

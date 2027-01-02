@@ -61,7 +61,8 @@ def tests(temp):
     zxing = fetch('zxing.jar')
     cp = f"{zxing};{fetch('android-json.jar')}"
     run(java / 'javac.exe', '-encoding', 'UTF-8', '-cp', cp, '-d', temp, SRC / 'Brain.java', SRC / 'Provider.java',
-        SRC / 'Link.java', SRC / 'Commands.java', SRC / 'Router.java', SRC / 'SpeechMatch.java', SRC / 'PcAction.java', *sorted(TEST.glob('Test*.java')))
+        SRC / 'Link.java', SRC / 'Commands.java', SRC / 'AppNames.java', SRC / 'Router.java',
+        SRC / 'SpeechMatch.java', SRC / 'PcAction.java', *sorted(TEST.glob('Test*.java')))
 
     def invoke(cls, *args):
         run(java / 'java.exe', '-Dfile.encoding=UTF-8', '-cp', f'{temp};{cp}', 'local.jarvis.app.' + cls,
@@ -69,6 +70,7 @@ def tests(temp):
 
     invoke('TestJarvis')
     invoke('TestLink')
+    invoke('TestAppNames')
     invoke('TestAssistant')
     windows(temp, test=True)
     invoke('TestJarvis', 'qr')
@@ -80,7 +82,7 @@ def voices():
     phrases = json.loads((VOICE / 'phrases.json').read_text('utf-8'))
     numbers = {f'n{i}' for i in range(60)}
     prompts = set('listen boot low high fine hello no online offline pair ask cancel sleep off ok time exact specs missing'.split())
-    prompts.update('askclose askantigravity asktelegram askdiscord asknotepad askcalc asksteam notrunning ambiguous updatepc closerequest clarifyapp'.split())
+    prompts.update('askclose askantigravity asktelegram askdiscord asknotepad askcalc asksteam notrunning ambiguous updatepc closerequest clarifyapp appmissing'.split())
     if phrases.keys() != numbers | prompts:
         raise ValueError('Unexpected or missing voice IDs')
     clips = [VOICE / 'default' / f'{name}.wav' for name in phrases]

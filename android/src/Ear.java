@@ -31,17 +31,41 @@ public class Ear extends Service {
         return Commands.actions(p.getAll());
     }
 
-    static String supported(Model model, String s) {
+    static String unsupportedWord(Model model, String s, Map<String, Boolean> vocabulary) {
         try {
             com.sun.jna.Function find =
                 com.sun.jna.NativeLibrary.getInstance("vosk").getFunction("vosk_model_find_word");
-            for (String w : s.split(" "))
-                if (find.invokeInt(new Object[] {model.getPointer(), w}) < 0)
-                    return w;
+            for (String w : s.split(" ")) {
+                if (!vocabulary.containsKey(w))
+                    vocabulary.put(w, find.invokeInt(new Object[] {model.getPointer(), w}) >= 0);
+                if (!vocabulary.get(w)) return w;
+            }
         } catch (LinkageError | RuntimeException err) {
-            return "";
+            return null; // Keep configured scenarios, but omit unverified catalog hints.
         }
         return "";
+    }
+
+    // Rebuild the small decoder only between commands, and only when the PC list changes.
+    // Never restart wake detection or interrupt a confirmation on a background LIST response.
+    static final class CommandGrammar implements AutoCloseable {
+        private String raw;
+        Map<String, String> apps;
+        Recognizer decoder;
+        void update(Model model, Set<String> configured, String catalog) throws IOException {
+            if (catalog.equals(raw)) return;
+            Map<String, Boolean> vocabulary = new HashMap<>();
+            apps = Commands.catalog(catalog);
+            Set<String> hints = AppNames.hints(apps, title -> "".equals(unsupportedWord(model, title, vocabulary)));
+            String grammar = new JSONArray(Commands.grammar(configured, hints)).toString();
+            close();
+            decoder = new Recognizer(model, 16000, grammar);
+            raw = catalog;
+        }
+        public void close() {
+            if (decoder != null) decoder.close();
+            decoder = null;
+        }
     }
 
     static volatile boolean changed;
@@ -89,7 +113,10 @@ public class Ear extends Service {
     private final Runnable exchange = new Runnable() {
         public void run() {
             if (done) return;
-            if (p.contains("deviceToken")) ProfileSync.start(Ear.this, ProfileSync.AUTO, null);
+            if (p.contains("deviceToken")) {
+                ProfileSync.start(Ear.this, ProfileSync.AUTO, null);
+                AppCatalog.refresh(p);
+            }
             syncHandler.postDelayed(this, 30000);
         }
     };
@@ -198,7 +225,12 @@ public class Ear extends Service {
 
     volatile TextToSpeech generatedVoice;
     volatile boolean generatedReady;
-    volatile CountDownLatch spoken;
+    private static final class Utterance {
+        final String id = UUID.randomUUID().toString();
+        final CountDownLatch finished = new CountDownLatch(1);
+        volatile boolean success;
+    }
+    private volatile Utterance spoken;
     void initVoice() {
         new Handler(Looper.getMainLooper()).post(() -> {
             if (done || generatedVoice != null)
@@ -211,38 +243,43 @@ public class Ear extends Service {
                 engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     public void onStart(String id) {}
                     public void onDone(String id) {
-                        CountDownLatch waiter = spoken;
-                        if (waiter != null)
-                            waiter.countDown();
+                        Utterance current = spoken;
+                        if (current != null && current.id.equals(id)) {
+                            current.success = true;
+                            current.finished.countDown();
+                        }
                     }
                     public void onError(String id) {
-                        onDone(id);
+                        Utterance current = spoken;
+                        if (current != null && current.id.equals(id)) current.finished.countDown();
                     }
                 });
                 generatedReady = true;
             }));
         });
     }
-    void sayGenerated(String text) throws Exception {
+    boolean sayGenerated(String text) throws Exception {
         if (done || !p.getBoolean(CloudPrefs.SPEAK, true) || text.isEmpty())
-            return;
+            return false;
         if (generatedVoice == null)
             initVoice();
         for (int n = 0; n < 55 && !generatedReady && !done; n++) Thread.sleep(50);
         TextToSpeech engine = generatedVoice;
         if (!generatedReady || engine == null || done)
-            return;
-        CountDownLatch waiter = new CountDownLatch(1);
+            return false;
+        Utterance waiter = new Utterance();
         spoken = waiter;
         Bundle options = new Bundle();
         options.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, p.getBoolean("soft", false) ? .17f : 1f);
         try {
-            if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, options, UUID.randomUUID().toString())
-                == TextToSpeech.SUCCESS)
-                waiter.await(Math.min(45000, Math.max(6000, text.length() * 115L)), TimeUnit.MILLISECONDS);
+            return engine.speak(text, TextToSpeech.QUEUE_FLUSH, options, waiter.id) == TextToSpeech.SUCCESS
+                && waiter.finished.await(Math.min(45000, Math.max(6000, text.length() * 115L)), TimeUnit.MILLISECONDS)
+                && waiter.success && !done;
+        } catch (RuntimeException failed) {
+            return false;
         } finally {
             spoken = null;
-            if (done || waiter.getCount() > 0)
+            if (done || waiter.finished.getCount() > 0)
                 engine.stop();
         }
     }
@@ -392,38 +429,66 @@ public class Ear extends Service {
     String programRequest(String ip, String key, String verb) throws Exception {
         return Link.request(ip, key, verb);
     }
-    boolean confirmClose(String question) throws Exception {
-        say(question);
-        return !done && !changed && "подтверждаю".equals(hear(confirm, 2));
+    boolean program(Router route, String key) throws Exception {
+        if (route.type != Router.Type.APP || !Commands.program(route.action)) return false;
+        return program(route.action, route.phrase, key, route);
     }
     boolean program(int action, String phrase, String key) throws Exception {
+        return program(action, phrase, key, null);
+    }
+    private boolean program(int action, String phrase, String key, Router route) throws Exception {
         if (key.length() != 64) {
             last = "Сначала подключите Jarvis PC";
             say("pair");
             return false;
         }
         boolean close = action == Commands.CLOSE;
+        boolean approximate = route != null && route.approximate;
         String ip = p.getString("ip", "");
         String pairing = p.getString("deviceToken", "");
-        String app = p.getString("app/" + phrase, Commands.app(phrase));
-        if (!app.matches("[a-z0-9]{1,16}") || close && app.matches("browser|files")) {
+        String app = route == null ? p.getString("app/" + phrase, Commands.app(phrase)) : route.app;
+        if (route == null && (!app.matches("[a-z0-9]{1,16}") || close && app.matches("browser|files"))) {
             last = "Выберите разрешённую программу в настройках команды";
             say("clarifyapp");
             return false;
         }
         // Refresh before asking so that the target is the same one the PC actually allows.
         String name = app;
-        if (close || app.equals("antigravity")) {
+        if (route != null || close || app.equals("antigravity")) {
             Map<String, String> apps;
             try {
-                apps = Commands.catalog(programRequest(ip, key, "LIST"));
+                String list = programRequest(ip, key, "LIST");
+                apps = Commands.catalog(list);
+                AppCatalog.remember(p, ip, pairing, list);
             } catch (Exception e) {
                 last = Link.explain(e);
                 say("offline");
                 return false;
             }
-            if (done || changed) return false;
-            app = Commands.target(app, apps);
+            if (done || changed || !ip.equals(p.getString("ip", ""))
+                || !pairing.equals(p.getString("deviceToken", ""))) return false;
+            if (route != null) {
+                AppNames.Match match = AppNames.find(phrase, apps);
+                if (match.ambiguous || !app.isEmpty() && !app.equals(match.id)
+                    || app.isEmpty() && match.approximate) {
+                    last = match.ambiguous ? "Несколько подходящих программ. Уточните название или версию."
+                                           : "Повторите команду с полным названием программы.";
+                    say("clarifyapp");
+                    return false;
+                }
+                app = match.id;
+                if (app == null) {
+                    last = "Не нашёл «" + phrase + "». Проверьте автопоиск и разрешённые программы в Jarvis PC.";
+                    say("appmissing");
+                    return false;
+                }
+                if (close && app.matches("browser|files")) {
+                    last = "Закрытие браузера и проводника не поддерживается.";
+                    say("clarifyapp");
+                    return false;
+                }
+                approximate |= match.approximate;
+            } else app = Commands.target(app, apps);
             name = apps.get(app);
             if (name == null || name.isEmpty()) {
                 last = app.isEmpty() ? "Несколько копий Antigravity. Выберите программу в карточке команды."
@@ -432,11 +497,21 @@ public class Ear extends Service {
                 return false;
             }
         }
-        if (close) {
-            last = "Закрыть «" + name + "»? Скажите «Подтверждаю» или «Отмена».";
+        if (close || approximate) {
+            last = (close ? "Закрыть" : "Открыть") + " «" + name + "»? Скажите «Подтверждаю» или «Отмена».";
             status = "Жду подтверждения";
-            if (!confirmClose(Commands.prompt(app, name)) || done || changed) {
-                last = "Закрытие отменено";
+            // An approximate match must be named aloud before confirmation. Never send a PC title to AI.
+            if (route == null || !sayGenerated(last)) {
+                if (approximate) {
+                    last = "Не удалось озвучить название. Повторите точное название программы.";
+                    if (!done) say("clarifyapp");
+                    return false;
+                }
+                if (!done && !changed) say(Commands.prompt(app, name));
+            }
+            String answer = done || changed ? "" : hear(confirm, 2);
+            if (done || changed || !"подтверждаю".equals(answer)) {
+                last = close ? "Закрытие отменено" : "Открытие отменено";
                 if (!done) say("cancel");
                 return false;
             }
@@ -462,7 +537,7 @@ public class Ear extends Service {
         switch (reply) {
             case "OK":
                 last = close ? "Запрос на закрытие «" + name + "» отправлен. Проверьте, нужно ли сохранить изменения."
-                             : "Запрошен запуск программы на ПК";
+                             : route == null ? "Запрошен запуск программы на ПК" : "Запрошен запуск «" + name + "» на ПК";
                 return true;
             case "NOTRUNNING":
                 last = "Не вижу открытого окна «" + name + "»";
@@ -714,19 +789,20 @@ public class Ear extends Service {
                 while (!done) {
                     changed = false;
                     Map<String, Integer> map = actions(p);
+                    Map<String, Boolean> vocabulary = new HashMap<>();
                     for (String key : new ArrayList<>(map.keySet())) {
-                        String missing = supported(model, Commands.spoken(key));
-                        if (!missing.isEmpty()) {
+                        String missing = unsupportedWord(model, Commands.spoken(key), vocabulary);
+                        if (missing != null && !missing.isEmpty()) {
                             map.remove(key);
                             last = "Нет в словаре • «" + missing + "». Замените фразу.";
                         }
                     }
-                    JSONArray grammar = new JSONArray(Commands.grammar(map.keySet()));
-                    try (Recognizer narrow = new Recognizer(model, 16000, grammar.toString());
+                    try (CommandGrammar narrow = new CommandGrammar();
                         Recognizer command = new Recognizer(model, 16000)) {
                         while (!done && !changed) {
                             if (hear(wake, 0).isEmpty() || done || changed)
                                 continue;
+                            narrow.update(model, map.keySet(), p.getString("catalog", ""));
                             status = "Слушаю, сэр";
                             try {
                                 promptCommand(p.getString("intro", "listen"));
@@ -739,12 +815,13 @@ public class Ear extends Service {
                             ArrayDeque<String> recent = new ArrayDeque<>();
                             int missed = 0;
                             while (!changed && !done) {
-                                String heard = hear(command, 1, narrow, 10000), alt = heardAlternative;
+                                narrow.update(model, map.keySet(), p.getString("catalog", ""));
+                                String heard = hear(command, 1, narrow.decoder, 10000), alt = heardAlternative;
                                 if (done || changed)
                                     break;
                                 if (heard.isEmpty() && (alt.isEmpty() || alt.equals("[unk]")))
                                     break;
-                                Router route = Router.resolve(heard, alt, map, clippedStart);
+                                Router route = Router.resolve(heard, alt, map, clippedStart, narrow.apps);
                                 if (route.type == Router.Type.END) {
                                     last = "Диалог завершён";
                                     say("cancel");
@@ -759,6 +836,15 @@ public class Ear extends Service {
                                         break;
                                     remember(recent, "Пользователь: " + route.phrase);
                                     remember(recent, "Джарвис: " + last);
+                                    missed = 0;
+                                    continue;
+                                }
+                                if (route.type == Router.Type.APP) {
+                                    status = "Проверяю программу на ПК…";
+                                    if (program(route, CloudPrefs.device(p)))
+                                        say(route.action == Commands.CLOSE ? "closerequest" : "ok");
+                                    if (route.action == Commands.CLOSE || !p.getBoolean("followUp", true))
+                                        break;
                                     missed = 0;
                                     continue;
                                 }

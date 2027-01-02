@@ -12,7 +12,7 @@
 
 ## Синтез речи
 
-Для синтетического образца `voice/public.wav` использована [Qwen3-TTS VoiceDesign 1.7B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign) с описанием голоса из `voice/design.json`. С помощью [Qwen3-TTS Base 0.6B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) подготовлена 91 русская реплика Android. Эту же модель использует дополнительный модуль озвучки ответов ИИ на ПК.
+Для синтетического образца `voice/public.wav` использована [Qwen3-TTS VoiceDesign 1.7B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign) с описанием голоса из `voice/design.json`. С помощью [Qwen3-TTS Base 0.6B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) подготовлены 92 русские реплики Android. Эту же модель использует дополнительный модуль озвучки ответов ИИ на ПК.
 
 Модели Qwen Team, их преобразования в ONNX и скрипты движка от QWEN TTS Studio ([VoiceDesign](https://huggingface.co/iNdioNicarao/Qwen3-TTS-12Hz-1.7B-VoiceDesign-ONNX), [Base](https://huggingface.co/iNdioNicarao/Qwen3-TTS-12Hz-0.6B-Base-ONNX)) опубликованы под Apache License 2.0. Ревизии и контрольные суммы перечислены в `voice/models.json`. Веса и скрипты движка загружаются отдельно на ПК.
 

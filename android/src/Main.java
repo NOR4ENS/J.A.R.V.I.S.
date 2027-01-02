@@ -21,6 +21,9 @@ public class Main extends Activity {
     Dashboard screen;
     Updates updates;
     private final Runnable showUpdates = () -> screen.showUpdates();
+    private final SharedPreferences.OnSharedPreferenceChangeListener catalogChanged = (prefs, key) -> {
+        if ("catalog".equals(key) && this.visible) screen.summaries();
+    };
     String picked = "";
     TextView picker, removeSound;
     private AlertDialog activeDialog;
@@ -181,6 +184,7 @@ public class Main extends Activity {
     public void onResume() {
         super.onResume();
         visible = true;
+        p.registerOnSharedPreferenceChangeListener(catalogChanged);
         screen.resume();
         updates.subscribe(showUpdates);
         tick.run();
@@ -190,6 +194,7 @@ public class Main extends Activity {
 
     public void onPause() {
         visible = false;
+        p.unregisterOnSharedPreferenceChangeListener(catalogChanged);
         updates.unsubscribe(showUpdates);
         if (editor != null) editor.mask();
         h.removeCallbacks(syncTick);
@@ -498,6 +503,7 @@ public class Main extends Activity {
                         return;
                     pcReport = report.detail;
                     screen.computer(report.state);
+                    if (report.state == Link.Connection.ONLINE) AppCatalog.refresh(p);
                     h.removeCallbacks(this);
                     h.postDelayed(this, 30000);
                 });
@@ -672,8 +678,9 @@ public class Main extends Activity {
     void programs() {
         LinearLayout l = inner();
         line(l,
-            "В Jarvis PC откройте «Система → Разрешённые программы». Здесь обновите список и выберите "
-                + "программу. Для Antigravity уже есть команды «открой антигравити» и «закрой антигравити».",
+            "Скажите «Открой Блендер» или «Закрой Блендер». Подойдёт и другое название из списка. "
+                + "Закрытие нужно подтвердить. Чтобы добавить свою фразу, нажмите на программу.\n\n"
+                + "Автопоиск включается в Jarvis PC в разделе «Система → Разрешённые программы».",
             15, SUB, 4);
         if (catalog().isEmpty())
             line(l, "Подключите Jarvis PC и загрузите список разрешённых программ.", 14, MINT, 3);

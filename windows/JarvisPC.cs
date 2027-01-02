@@ -16,8 +16,8 @@ using System.Threading.Tasks;
 [assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly:System.Reflection.AssemblyTitle("J.A.R.V.I.S. PC")]
 [assembly:System.Reflection.AssemblyProduct("J.A.R.V.I.S.")]
-[assembly:System.Reflection.AssemblyVersion("0.5.2.0")]
-[assembly:System.Reflection.AssemblyFileVersion("0.5.2.0")]
+[assembly:System.Reflection.AssemblyVersion("0.5.3.0")]
+[assembly:System.Reflection.AssemblyFileVersion("0.5.3.0")]
 
 class Protocol {
     public static string Tag(string k, string msg) {

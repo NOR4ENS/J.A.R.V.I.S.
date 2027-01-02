@@ -29,6 +29,7 @@ class TestPC {
         if (!list.Items.Exists(x => x.Id == "files") || list.Launch("no-such-app"))
             throw new Exception("catalog");
         ProgramCatalog();
+        Discovery();
         var ip = IPAddress.Parse("10.23.45.67");
         var other = IPAddress.Parse("10.23.44.67");
         if (!JarvisPC.SameNetwork(other, ip, IPAddress.Parse("255.255.254.0")) ||
@@ -50,7 +51,7 @@ class TestPC {
                 throw new Exception("protocol check");
             if (request.StartsWith("LIST ", StringComparison.Ordinal)) {
                 File.WriteAllLines("catalog.txt", new[] {
-                    request, Protocol.CatalogReply(key, request, "files|Проводник;calc|Калькулятор"),
+                    request, Protocol.CatalogReply(key, request, "files|Проводник;calc|Калькулятор;a0123456789abcde|Blender 5.3"),
                     Protocol.CatalogReply(key, request, "")
                 });
             }
@@ -128,6 +129,84 @@ class TestPC {
                 throw new Exception("custom alias bypassed window protection");
         }
         Console.WriteLine("C# Antigravity catalog, disabled entries, custom IDs and full list passed");
+    }
+
+    static void Discovery() {
+        // Isolated menu and empty EXEs. Do not inspect the real menu or any live windows.
+        string dir = Directory.CreateDirectory("test-discovery").FullName;
+        string root = Directory.CreateDirectory(Path.Combine(dir, "Applications")).FullName;
+        string menu = Directory.CreateDirectory(Path.Combine(dir, "Menu", "Editors")).FullName;
+        string settings = Path.Combine(dir, "program-discovery.txt");
+        Func<string,string> fixture = name => {
+            string path = Path.Combine(root, name + ".exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, "");
+            return path;
+        };
+        string editor = fixture("editor"), notes = fixture("Notes");
+        string other = fixture(@"..\Applications2\outside");
+        var visible = new List<string> { editor, notes, notes, fixture("chrome"), fixture("Discord"),
+            fixture("powershell"), fixture("SetupWizard"), fixture(@"Temp\Scratch"), Path.GetFullPath(other) };
+        string linkPath = Path.Combine(menu, "Blender 5.3.lnk");
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+        dynamic shortcut = shell.CreateShortcut(linkPath);
+        shortcut.TargetPath = editor;
+        shortcut.Save();
+        dynamic withArgs = shell.CreateShortcut(Path.Combine(menu, "With Arguments.lnk"));
+        withArgs.TargetPath = fixture("withargs");
+        withArgs.Arguments = "--example";
+        withArgs.Save();
+        File.WriteAllText(Path.Combine(menu, "Broken.lnk"), "");
+        int scans = 0;
+        var scan = new ProgramDiscovery(new[] { root }, new[] { Path.GetDirectoryName(menu) },
+                                        () => { scans++; return visible; });
+        Func<Programs> load = () => new Programs(dir, null, true, scan);
+        string id = ProgramDiscovery.Id(editor);
+        var p = load();
+        if (p.Automatic || p.Catalog().Contains(id) || p.Enabled(id) || scans != 0)
+            throw new Exception("discovery must be opt-in");
+        p.SetAutomatic(true);
+        p = load();
+        string catalog = p.Catalog();
+        if (!p.Automatic || !catalog.Contains(id + "|Blender 5.3") || !catalog.Contains("|Notes") ||
+            catalog.Contains(root) || catalog.Contains(".exe") || id != ProgramDiscovery.Id(editor.ToUpperInvariant()) ||
+            scans != 1 || p.Available().FindAll(x => x.Automatic).Count != 2 || !p.Enabled(id))
+            throw new Exception("automatic catalog, shortcut filtering, deduplication or opaque ID");
+        string second = fixture("Blender 5.4");
+        string secondRow = ProgramDiscovery.Id(second) + "|Blender 5.4";
+        visible.Add(second);
+        string current = p.Catalog();
+        if (!current.Contains(secondRow) || !current.Contains(id + "|Blender 5.3"))
+            throw new Exception("LIST hid a second version that needs disambiguation");
+        visible.Remove(second);
+        if (p.Catalog().Contains(secondRow) || p.Enabled(ProgramDiscovery.Id(second)))
+            throw new Exception("stale window remained in LIST");
+        p.Remove(p.Available().Find(x => x.Id == id));
+        p.SetAutomatic(false);
+        p = load();
+        if (p.Automatic || p.Catalog().Contains("|Notes")) throw new Exception("opt out");
+        p.SetAutomatic(true);
+        p = load();
+        if (p.Catalog().Contains(id) || p.Enabled(id) || p.Close(id) != "MISSING")
+            throw new Exception("a hidden automatic program reappeared");
+        p.SetAutomatic(true, true);
+        if (!p.Enabled(id) || p.AddCustom(editor) != null || p.Catalog().Contains(id))
+            throw new Exception("manual entries must override discovered programs");
+        p.Remove(p.Items.Find(x => x.Custom && x.FileName == editor));
+        p = load();
+        if (p.Enabled(id)) throw new Exception("manual removal must exclude the corresponding automatic entry");
+        p.SetAutomatic(true, true);
+        visible.Remove(editor);
+        if (!p.Enabled(id)) throw new Exception("ordinary shortcut missing");
+        File.Delete(linkPath);
+        if (p.Enabled(id)) throw new Exception("stale automatic ID");
+        for (int i = 0; i < 160; i++) visible.Add(fixture(new string('Ж', 44) + i));
+        int count = p.Available().Count;
+        if (count < 90 || count > 128 || Protocol.CatalogReply("test", "LIST", p.Catalog()).Length > 16384)
+            throw new Exception("catalog does not fit in one Android receive buffer");
+        File.WriteAllLines(settings, new[] { "on", "invalid exclusion" });
+        if (load().Automatic) throw new Exception("corrupt exclusion list must disable discovery");
+        Console.WriteLine("C# opt-in discovery, menu links, filters, exclusions and packet size passed");
     }
 
     static void Updates() {

@@ -11,25 +11,31 @@ using QRCoder;
 
 class Programs {
     public class Entry {
-        public readonly string Id, Name, FileName;
+        public readonly string Id, Name, FileName, WindowFile;
         public readonly bool Custom;
-        public Entry(string id, string name, string file, bool custom) {
+        public bool Automatic { get { return Id.Length == 16 && Id[0] == 'a'; } }
+        public Entry(string id, string name, string file, bool custom, string windowFile = null) {
             Id = id;
             Name = name;
             FileName = file;
+            WindowFile = windowFile ?? file;
             Custom = custom;
         }
         public override string ToString() {
-            return Name + "    ·    " + FileName;
+            return Name + (Automatic ? "    ·    автопоиск" : "") + "    ·    " + FileName;
         }
     }
 
     public readonly List<Entry> Items = new List<Entry>();
     public readonly BrowserSettings Browser;
     public bool Enabled(string id) {
-        return Items.Exists(x => x.Id == id);
+        return Find(id) != null;
     }
     readonly string file;
+    readonly string discoveryFile;
+    readonly ProgramDiscovery discovery;
+    readonly HashSet<string> excluded = new HashSet<string>();
+    internal bool Automatic { get; private set; }
     static string Local(string path) {
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), path);
     }
@@ -46,8 +52,12 @@ class Programs {
     }
 
     public Programs(string directory) : this(directory, AntigravityPath()) { }
-    internal Programs(string directory, string antigravity, bool readSettings = true) {
+    internal Programs(string directory, string antigravity, bool readSettings = true,
+                      ProgramDiscovery discovery = null) {
         file = Path.Combine(directory, "programs.txt");
+        discoveryFile = Path.Combine(directory, "program-discovery.txt");
+        this.discovery = discovery ?? new ProgramDiscovery();
+        if (readSettings) LoadDiscovery();
         string x86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
         Browser = new BrowserSettings(directory);
         if (!String.IsNullOrEmpty(x86))
@@ -113,6 +123,12 @@ class Programs {
         return true;
     }
 
+    static void WriteSettings(string path, List<string> rows) {
+        string tmp = path + ".new";
+        File.WriteAllLines(tmp, rows.ToArray());
+        if (File.Exists(path)) File.Replace(tmp, path, null);
+        else File.Move(tmp, path);
+    }
     void Save() {
         var rows = new List<string>();
         foreach (string b in builtins)
@@ -121,18 +137,90 @@ class Programs {
         foreach (var item in Items)
             if (item.Custom)
                 rows.Add(item.Id + "|" + item.FileName);
-        File.WriteAllLines(file, rows.ToArray());
+        WriteSettings(file, rows);
     }
 
+    void LoadDiscovery() {
+        try {
+            string[] rows = File.ReadAllLines(discoveryFile);
+            for (int i = 1; i < rows.Length; i++) {
+                if (!System.Text.RegularExpressions.Regex.IsMatch(rows[i], @"\Aa[0-9a-f]{15}\z")) return;
+                excluded.Add(rows[i]);
+            }
+            Automatic = rows.Length > 0 && rows[0] == "on";
+        } catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+    internal void SetAutomatic(bool enabled, bool clearExclusions = false) {
+        var rows = new List<string> { enabled ? "on" : "off" };
+        if (!clearExclusions) rows.AddRange(excluded);
+        WriteSettings(discoveryFile, rows);
+        if (clearExclusions) excluded.Clear();
+        Automatic = enabled;
+    }
+    internal void Remove(Entry item) {
+        // A manual EXE must not reappear under an automatic ID after removal.
+        if (item.Automatic || item.Custom) {
+            string id = item.Automatic ? item.Id : ProgramDiscovery.Id(
+                discovery.Allowed(item.FileName) ? discovery.WindowImage(item.FileName) : item.FileName);
+            if (excluded.Add(id)) {
+                try { SetAutomatic(Automatic); }
+                catch { excluded.Remove(id); throw; }
+            }
+        }
+        int index = Items.IndexOf(item);
+        if (index < 0) return;
+        Items.RemoveAt(index);
+        try { Save(); }
+        catch { Items.Insert(index, item); throw; }
+    }
+
+    // Keep all original slots and IDs. A removed standard application or a
+    // browser must never become available through a newly discovered alias.
+    bool Reserved(string path) {
+        string stem = Path.GetFileNameWithoutExtension(path);
+        return Array.Exists(builtins, id => String.Equals(stem, id, StringComparison.OrdinalIgnoreCase)) ||
+            Browser.IsBrowser(path) ||
+            Items.Exists(x => String.Equals(x.FileName, path, StringComparison.OrdinalIgnoreCase));
+    }
+    static string Row(Entry item) { return item.Id + "|" + item.Name; }
+    internal List<Entry> Available() {
+        var list = new List<Entry>(Items);
+        if (!Automatic) return list;
+        // Android checks for ambiguous names with a new LIST before each action.
+        // A second version may have appeared since the background vocabulary refresh.
+        var detected = discovery.Scan();
+        // LIST is one authenticated UDP packet. Allow for base64 and the tag
+        // inside Android's 16 KiB receive buffer, including Cyrillic labels.
+        int bytes = 0;
+        foreach (var item in Items) bytes += Encoding.UTF8.GetByteCount(Row(item)) + 1;
+        foreach (var item in detected) {
+            if (list.Count >= 128) break;
+            if (excluded.Contains(item.Id) || Reserved(item.FileName) ||
+                (item.WindowFile != item.FileName && Reserved(item.WindowFile))) continue;
+            int size = Encoding.UTF8.GetByteCount(Row(item)) + 1;
+            if (bytes + size > 12000) break;
+            bytes += size;
+            list.Add(item);
+        }
+        return list;
+    }
+    Entry Find(string id) {
+        if (!Automatic || id == null || id.Length != 16 || id[0] != 'a')
+            return Items.Find(x => x.Id == id);
+        // A removed shortcut or a closed window must immediately lose access,
+        // even if the phone has the ID from an earlier LIST.
+        Entry item = Available().Find(x => x.Id == id);
+        if (item == null || !discovery.Allowed(item.FileName) ||
+            (item.FileName != item.WindowFile && !discovery.Allowed(item.WindowFile))) return null;
+        return item;
+    }
     public string Catalog() {
-        var names = new List<string>();
-        foreach (var item in Items)
-            names.Add(item.Id + "|" + item.Name);
-        return string.Join(";", names.ToArray());
+        return string.Join(";", Available().ConvertAll(Row).ToArray());
     }
 
     public bool Launch(string id) {
-        var item = Items.Find(x => x.Id == id);
+        var item = Find(id);
         if (item != null && id == "browser")
             return Browser.Launch(null);
         if (item == null || !File.Exists(item.FileName))
@@ -147,7 +235,7 @@ class Programs {
     }
 
     public string Close(string id) {
-        var item = Items.Find(x => x.Id == id);
+        var item = Find(id);
         if (item == null) return "MISSING";
         if (id == "files" || id == "browser" ||
             String.Equals(Path.GetFileName(item.FileName), "explorer.exe", StringComparison.OrdinalIgnoreCase) ||
@@ -155,44 +243,78 @@ class Programs {
             Browser.IsBrowser(item.FileName))
             return "UNAVAILABLE";
         if (!File.Exists(item.FileName)) return "MISSING";
-        return ProgramWindows.RequestClose(item.FileName);
+        return ProgramWindows.RequestClose(item.WindowFile);
     }
 
     public void Manage(Form owner) {
         using (var d =
-                   new Form { Text = "Голосовое управление программами", ClientSize = new Size(720, 400),
+                   new Form { Text = "Голосовое управление программами", ClientSize = new Size(720, 466),
                               StartPosition = FormStartPosition.CenterParent, Font = new Font("Segoe UI", 10),
                               FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false,
                               MinimizeBox = false }) {
-            var info =
-                new Label { Text = "На телефоне откройте «Программы на ПК» → «Обновить список с ПК».\n" +
-                                   "Закрыть можно одно окно разрешённой программы, кроме браузера и Проводника." };
-            info.SetBounds(15, 14, 690, 48);
+            var automatic = new CheckBox { Text = "Автопоиск программ в меню «Пуск» и открытых окнах",
+                                           Checked = Automatic };
+            automatic.SetBounds(15, 10, 504, 32);
+            d.Controls.Add(automatic);
+            var scan = new Button { Text = "Обновить список" };
+            scan.SetBounds(525, 10, 180, 34);
+            d.Controls.Add(scan);
+            var info = new Label { Text = "Доверенные телефоны увидят названия программ и смогут запускать их и запрашивать\n" +
+                                         "закрытие одного окна. Уберите из списка то, к чему не хотите давать доступ." };
+            info.SetBounds(15, 54, 690, 48);
             d.Controls.Add(info);
             var list = new ListBox { HorizontalScrollbar = true };
-            list.SetBounds(15, 65, 690, 255);
+            list.SetBounds(15, 105, 690, 250);
             d.Controls.Add(list);
+            var summary = new Label { TextAlign = ContentAlignment.MiddleLeft };
+            summary.SetBounds(15, 360, 475, 32);
+            d.Controls.Add(summary);
+            var restore = new Button { Text = "Вернуть скрытые" };
+            restore.SetBounds(525, 358, 180, 34);
+            d.Controls.Add(restore);
             Action refresh = () => {
+                var entries = Available();
+                scan.Enabled = Automatic;
+                restore.Enabled = Automatic && excluded.Count > 0;
+                summary.Text = "Стандартные и свои: " + Items.Count + " из 16    ·    Автопоиск: " +
+                    (Automatic ? (entries.Count - Items.Count).ToString() : "выключен");
+                list.BeginUpdate();
                 list.Items.Clear();
-                foreach (var item in Items)
+                foreach (var item in entries)
                     list.Items.Add(item);
+                list.EndUpdate();
             };
             refresh();
+            Action<Action> change = edit => {
+                try { edit(); }
+                catch (Exception) {
+                    MessageBox.Show(d, "Не удалось сохранить список. Проверьте доступ к папке JarvisPublic.");
+                }
+                automatic.Checked = Automatic;
+                refresh();
+            };
+            automatic.Click += (s, e) => change(() => SetAutomatic(automatic.Checked));
+            scan.Click += (s, e) => refresh();
+            restore.Click += (s, e) => {
+                if (MessageBox.Show(d, "Снова разрешить все найденные программы, которые вы скрыли?",
+                                    "Автопоиск", MessageBoxButtons.YesNo) == DialogResult.Yes)
+                    change(() => SetAutomatic(true, true));
+            };
             var add = new Button { Text = "Добавить EXE" };
-            add.SetBounds(15, 340, 172, 38);
+            add.SetBounds(15, 410, 172, 38);
             d.Controls.Add(add);
             var remove = new Button { Text = "Убрать из списка" };
-            remove.SetBounds(196, 340, 178, 38);
+            remove.SetBounds(196, 410, 178, 38);
             d.Controls.Add(remove);
             var reset = new Button { Text = "Вернуть стандартные" };
-            reset.SetBounds(382, 340, 200, 38);
+            reset.SetBounds(382, 410, 200, 38);
             d.Controls.Add(reset);
             var done = new Button { Text = "Готово", DialogResult = DialogResult.OK };
-            done.SetBounds(590, 340, 115, 38);
+            done.SetBounds(590, 410, 115, 38);
             d.Controls.Add(done);
             add.Click += (s, e) => {
                 if (Items.Count >= 16) {
-                    MessageBox.Show(d, "В списке уже 16 программ.");
+                    MessageBox.Show(d, "Все 16 мест для стандартных и своих программ заняты.");
                     return;
                 }
                 using (var f = new OpenFileDialog { Filter = "Программы Windows|*.exe",
@@ -204,17 +326,17 @@ class Programs {
                         MessageBox.Show(d, error);
                         return;
                     }
-                    Save();
-                    refresh();
+                    change(() => {
+                        try { Save(); }
+                        catch { Items.RemoveAt(Items.Count - 1); throw; }
+                    });
                 }
             };
             remove.Click += (s, e) => {
                 var item = list.SelectedItem as Entry;
                 if (item == null)
                     return;
-                Items.Remove(item);
-                Save();
-                refresh();
+                change(() => Remove(item));
             };
             reset.Click += (s, e) => {
                 var custom = Items.FindAll(x => x.Custom);
@@ -228,11 +350,14 @@ class Programs {
                            (custom.Count + defaults.Items.Count - 16) + ".");
                     return;
                 }
-                Items.Clear();
-                Items.AddRange(defaults.Items);
-                Items.AddRange(custom);
-                Save();
-                refresh();
+                change(() => {
+                    var old = new List<Entry>(Items);
+                    Items.Clear();
+                    Items.AddRange(defaults.Items);
+                    Items.AddRange(custom);
+                    try { Save(); }
+                    catch { Items.Clear(); Items.AddRange(old); throw; }
+                });
             };
             JarvisPC.Style(d);
             d.ShowDialog(owner);

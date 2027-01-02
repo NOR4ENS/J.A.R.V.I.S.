@@ -117,6 +117,72 @@ public class TestAssistant {
         apps.put("antigravity", "Antigravity");
         check("antigravity".equals(Commands.target("antigravity", apps)), "prefer built-in ID");
     }
+    static void dynamicPrograms() {
+        String blender = "a123456789abcdef";
+        Map<String, String> apps = Commands.catalog(blender + "|Blender 5.3;second|NovaDesk;music|Spotify;"
+            + "disk|CrystalDiskInfo;vs|Visual Studio Code;calc|Калькулятор;notes|Notepad++");
+        for (String phrase : new String[]{"открой блендер", "Джарвис, открой мне Blender!",
+            "запусти приложение блендер на компьютере", "включи блендер", "открой блендер 5.3",
+            "можешь открыть программу блендер пожалуйста", "закройте окно блендер", "закрыть блендер на пк"}) {
+            Router r = Router.resolve(phrase, "", map, false, apps);
+            check(r.type == Router.Type.APP && blender.equals(r.app) && !r.approximate
+                && r.action == (phrase.startsWith("закр") ? Commands.CLOSE : Commands.OPEN), phrase);
+        }
+        for (String suffix : new String[]{" на пока", " навыка", " на"})
+            check(blender.equals(Router.resolve("открой блендер" + suffix, "открой блендер на пэ ка",
+                map, false, apps).app), "spoken PC suffix " + suffix);
+        check("second".equals(Router.resolve("запусти нова деск", "", map, false, apps).app), "generic EXE");
+        check("disk".equals(Router.resolve("открой кристал диск инфо", "", map, false, apps).app),
+            "disk inside an application name");
+        check("notes".equals(Router.resolve("открой Notepad++", "открой Notepad++", map, false, apps).app),
+            "punctuation in app name");
+        Router correction = Router.resolve("открой с пути фай", "открой спо ти фай", map, false, apps);
+        check(correction.type == Router.Type.APP && "music".equals(correction.app)
+            && correction.approximate, "phonetic suggestion requires confirmation");
+        Router miss = Router.resolve("открой блендер", "", map, false, Collections.emptyMap());
+        check(miss.type == Router.Type.APP && miss.app.isEmpty() && miss.phrase.equals("блендер"),
+            "no cached catalog: ask the PC, never the cloud");
+        for (String phrase : new String[]{"открой рендер", "открой тендер", "открой бендер",
+            "открой блин", "открой новадеск", "открой блокнот", "закрой блендер", "открой блендер на кухне",
+            "открой блендер и спотифай", "открой всё кроме блендера", "открой [unk] блендер"})
+            check(Router.resolve(phrase,"открой блендер",map,false,apps).type == Router.Type.RETRY,
+                "conflicting application: " + phrase);
+        for (String alternative : new String[]{"открой новадеск", "открой блокнот", "закрой блендер",
+            "не открывай блендер", "отмена", "кроме блендера", "открой блендер и новадеск",
+            "открой блендер или калькулятор", "открой блендер на ютубе", "открой папку блендер",
+            "отбой", "закончи диалог", "открой блендер отбой", "открой блендер четыре точка два",
+            "открой блендер 4.2"})
+            check(Router.resolve("открой блендер",alternative,map,false,apps).type == Router.Type.RETRY,
+                "alternative veto: " + alternative);
+        check(blender.equals(Router.resolve("открой блендер","открой блендер пять точка три",
+            map,false,apps).app), "matching version in the alternative");
+        check(Router.resolve("не открывай блендер","открой блендер",map,false,apps).type == Router.Type.END,
+            "negation");
+        check(Router.resolve("открой блендер","открой блендер",map,true,apps).type == Router.Type.RETRY,
+            "clipped program command");
+        for (String phrase : new String[]{"открой диск си", "открой диск и", "открой папку мои игры",
+                "открой папку игры и музыка", "открой блендер на ютубе", "открой на ютубе том и джерри"})
+            check(Router.resolve(phrase,"",map,false,apps).type == Router.Type.PC, "keep PC action " + phrase);
+        check(Router.resolve("за крови скот", "закрой ви эс код", map, false, apps).type == Router.Type.RETRY,
+            "mangled verb with a known narrow target must stay local");
+        check(Router.resolve("что такое блендер", "открой блендер", map, false, apps).type == Router.Type.FREE,
+            "an app hint should not intercept a question");
+        for (String phrase : new String[]{"включи компьютер", "открой калькулятор", "закрой анти гравити"})
+            check(Router.resolve(phrase,"",map,false,apps).type == Router.Type.LOCAL, "keep shortcut " + phrase);
+        for (String phrase : new String[]{"что такое блендер", "как открыть блендер",
+                "открой мне что-нибудь посмотреть на ютубе"})
+            check(Router.resolve(phrase,"",map,false,apps).type == Router.Type.FREE, "keep question " + phrase);
+        Map<String, Integer> custom = new LinkedHashMap<>(map);
+        custom.put("открой блендер", 7);
+        check(Router.resolve("открой блендер","",custom,false,apps).type == Router.Type.LOCAL,
+            "custom sound has priority over app");
+        apps.put("old", "Blender 4.2");
+        check(Router.resolve("открой блендер","открой блендер",map,false,apps).type == Router.Type.RETRY,
+            "ambiguous short name");
+        check("old".equals(Router.resolve("запусти блендер четыре точка два","",map,false,apps).app),
+            "explicit version");
+    }
+
     static void connection() {
         Map<String, Object> saved = new HashMap<>();
         saved.put("cmd/открой стим", 6);
@@ -508,6 +574,7 @@ public class TestAssistant {
         map.putAll(Commands.actions(Collections.emptyMap()));
         connection();
         programs();
+        dynamicPrograms();
         pc("Проводник", "files", "");
         pc("браузер", "browser", "");
         pc("диск си", "drive", "C");

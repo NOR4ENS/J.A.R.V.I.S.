@@ -43,6 +43,22 @@ static class ProgramWindows {
                 ? path.ToString() : null;
         }
     }
+    // Only collect executable paths, never window titles, document names or arguments.
+    internal static IEnumerable<string> VisibleImages() {
+        var owners = new HashSet<int>();
+        EnumWindows((window, unused) => {
+            int pid, cloaked;
+            if (MainWindow(window) && IsWindowEnabled(window) &&
+                DwmGetWindowAttribute(window, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked == 0 &&
+                GetWindowThreadProcessId(window, out pid) != 0)
+                owners.Add(pid);
+            return owners.Count < 256;
+        }, IntPtr.Zero);
+        foreach (int pid in owners) {
+            string path = Image(pid);
+            if (path != null) yield return path;
+        }
+    }
     internal static string RequestClose(string file) {
         try {
             var candidates = new HashSet<int>();

@@ -147,17 +147,20 @@ class Link {
             return Arrays.copyOf(reply.getData(), reply.getLength());
         }
     }
+    static int timeout(String verb) {
+        // A cold Start menu scan can take several seconds. Wait for its single
+        // response instead of risking a second launch or close request.
+        if (verb.equals("LIST") || verb.matches("(?:OPEN|CLOSE):a[0-9a-f]{15}")) return 8000;
+        if (verb.startsWith("DO:youtube_")) return 33000;
+        return verb.startsWith("DO:") ? 4000 : 2400;
+    }
     static String request(String ip, String key, String verb) throws Exception {
         if (!key.matches("[A-F0-9]{64}")
             || !verb.matches("PING|LIST|OFF|(?:OPEN|CLOSE):[a-z0-9]{1,16}|DO:[a-z_]{1,26}(?::[A-Za-z0-9_-]{1,860})?"))
             throw new IllegalArgumentException();
         String payload = verb + " " + System.currentTimeMillis() / 1000 + " " + UUID.randomUUID();
         String msg = payload + " " + tag(key, payload);
-        return parseReply(verb, key, payload, msg,
-            exchange(ip, msg,
-                verb.startsWith("DO:youtube_") ? 33000
-                    : verb.startsWith("DO:")   ? 4000
-                                               : 2400));
+        return parseReply(verb, key, payload, msg, exchange(ip, msg, timeout(verb)));
     }
     static String hex(byte[] bytes) {
         StringBuilder sb = new StringBuilder();

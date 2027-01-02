@@ -18,12 +18,17 @@ public class TestLink {
             if (data[i] != new byte[] {2, 0, 0, 0, 0, 1}[i % 6])
                 throw new AssertionError();
         String key = "1234567890ABCDEFFFFF";
+        if (Link.timeout("LIST") != 8000 || Link.timeout("OPEN:a0123456789abcde") != 8000 ||
+            Link.timeout("CLOSE:a0123456789abcde") != 8000 || Link.timeout("PING") != 2400 ||
+            Link.timeout("CLOSE:antigravity") != 2400 || Link.timeout("OPEN:u0123456789ab") != 2400 ||
+            Link.timeout("DO:browser") != 4000 || Link.timeout("DO:youtube_pause") != 33000)
+            throw new AssertionError("Command and discovery timeouts");
         if (args.length > 0 && args[0].equals("catalog")) {
             List<String> rows = Files.readAllLines(Paths.get("catalog.txt"));
             String message = rows.get(0);
             String payload = message.substring(0, message.lastIndexOf(' '));
             String result = Link.parseReply("LIST", key, payload, message, Link.bytes(rows.get(1)));
-            if (!result.equals("files|Проводник;calc|Калькулятор"))
+            if (!result.equals("files|Проводник;calc|Калькулятор;a0123456789abcde|Blender 5.3"))
                 throw new AssertionError("Catalog mismatch");
             if (!Link.parseReply("LIST", key, payload, message, Link.bytes(rows.get(2))).isEmpty())
                 throw new AssertionError("Expected an empty catalog");
@@ -45,7 +50,8 @@ public class TestLink {
                 throw new AssertionError("Malformed pairing code accepted");
         }
         try (PrintWriter out = new PrintWriter("vectors.txt", "US-ASCII")) {
-            for (String cmd : new String[] {"PING", "OFF", "LIST", "OPEN:files", "CLOSE:antigravity"}) {
+            for (String cmd : new String[] {"PING", "OFF", "LIST", "OPEN:files", "CLOSE:antigravity",
+                    "OPEN:a0123456789abcde", "CLOSE:a0123456789abcde"}) {
                 String s = cmd + " 2000000000 " + UUID.randomUUID();
                 out.println(s + " " + Link.tag(key, s) + "|" + Link.tag(key, "OK " + s));
             }

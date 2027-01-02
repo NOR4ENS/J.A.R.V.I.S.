@@ -1,5 +1,7 @@
 package local.jarvis.app;
 
+import java.util.regex.Pattern;
+
 /** Only use the restricted recognizer to correct short, similar phrases. */
 final class SpeechMatch {
     // If recording began in the middle of speech, even two matching decoders may
@@ -25,6 +27,27 @@ final class SpeechMatch {
         }
     }
 
+    private static final Pattern TITLE = Pattern.compile("[а-яё ]{6,80}");
+    private static final Pattern RESERVED = Pattern.compile(
+        "(?:^| )(?:и|или|затем|потом|кроме|всё|все|на|отбой|подтверждаю|точка|плюс|минус|"
+        + "ноль|один|два|три|четыре|пять|шесть|семь|восемь|девять)(?: |$)");
+    private static final Pattern VOWELS = Pattern.compile("[аеёиоуыэюя]");
+
+    // Speech recognition can split a brand into familiar words, e.g. «с пути фай»
+    // and «спо ти фай». A near match is only a candidate for a spoken confirmation.
+    static boolean nearTitle(String spoken, String alternative) {
+        if (spoken == null || alternative == null || !TITLE.matcher(spoken).matches()
+            || !TITLE.matcher(alternative).matches() || Commands.cancel(spoken) || Commands.cancel(alternative)
+            || RESERVED.matcher(spoken).find() || RESERVED.matcher(alternative).find()) return false;
+        String a = spoken.replace(" ", ""), b = alternative.replace(" ", "");
+        if (Math.min(a.length(), b.length()) < 6 || Math.abs(a.length() - b.length()) > 2
+            || a.startsWith(b) || b.startsWith(a)) return false;
+        // Preserve every consonant. In particular, do not repair «бендер» to «блендер».
+        String consonants = VOWELS.matcher(a).replaceAll("");
+        return consonants.length() >= 3 && consonants.equals(VOWELS.matcher(b).replaceAll(""))
+            && within(a, b, 2);
+    }
+
     static boolean similar(String heard, String guess) {
         String a = PcAction.speech(heard), b = PcAction.speech(guess);
         if (a.isEmpty() || b.isEmpty() || Commands.cancel(a) || a.length() > 80 || b.length() > 80
@@ -35,6 +58,10 @@ final class SpeechMatch {
         int limit = Math.min(2, Math.min(a.length(), b.length()) / 5);
         if (limit == 0)
             return false;
+        return within(a, b, limit);
+    }
+
+    private static boolean within(String a, String b, int limit) {
         int[] dist = new int[b.length() + 1];
         for (int j = 0; j < dist.length; j++) dist[j] = j;
         for (int i = 1; i <= a.length(); i++) {

@@ -107,6 +107,9 @@ final class Commands {
         return key.replaceAll("\\bантигравити\\b", "анти гравити").replaceAll("\\bдискорд\\b", "дис корд");
     }
     static Set<String> grammar(Set<String> configured) {
+        return grammar(configured, Collections.emptySet());
+    }
+    static Set<String> grammar(Set<String> configured, Collection<String> supportedHints) {
         Set<String> g = new LinkedHashSet<>();
         for (String key : configured) g.add(spoken(key));
         g.addAll(Arrays.asList(EXTRA));
@@ -117,6 +120,9 @@ final class Commands {
         Collections.addAll(g, "кроме гравити", "кроме анти гравити", "не закрывай анти гравити",
             "не закрой гравити", "не открывай анти гравити", "закрой всё кроме гравити",
             "закрой всё кроме анти гравити", "закрой программу", "закрой окно", "не закрывай программу");
+        // Hints affect only the second decoder. They do not register executable scenarios.
+        for (String verb : new String[] {"закрой", "закрыть", "открой", "запусти"})
+            for (String name : supportedHints) g.add(verb + " " + name);
         return g;
     }
 
