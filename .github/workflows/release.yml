@@ -1,0 +1,41 @@
+name: Publish verified beta
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch the public tag and downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git init -q
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_REF:$GITHUB_REF" refs/heads/gh-pages:refs/heads/gh-pages
+          git checkout --detach "$GITHUB_SHA"
+          test "$(git rev-list -1 "$GITHUB_REF")" = "$(git rev-parse HEAD)"
+      - name: Check signed downloads and assemble release assets
+        run: python3 tools/github_release.py "$GITHUB_REF_NAME" dist/beta --repository "$GITHUB_REPOSITORY"
+      - name: Create the GitHub prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/beta/assets/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "J.A.R.V.I.S. $GITHUB_REF_NAME · Публичная бета" \
+            --notes-file dist/beta/notes.md

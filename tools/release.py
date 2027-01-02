@@ -33,7 +33,7 @@ def check_source(names):
         if name in audio or name in {'docs/android.png', 'docs/windows.png', 'windows/Jarvis.ico'}:
             continue
         if (path.suffix.lower() not in {'.md', '.py', '.json', '.java', '.cs', '.js', '.svg', '.xml', '.yml', '.yaml'}
-                and name not in {'.gitattributes', '.gitignore', 'voice/requirements.txt',
+                and name not in {'.gitattributes', '.gitignore', 'voice/requirements.txt', 'docs/SHA256SUMS.txt',
                                  'licenses/QRCoder-MIT.txt', 'licenses/Apache-2.0.txt', 'LICENSE'}):
             raise ValueError(f'Check new type before including in release: {name}')
         data = path.read_text('utf-8')
@@ -63,6 +63,18 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def voice_assets(folder):
+    tools = folder / 'Jarvis-Voice-Tools.zip'
+    with ZipFile(tools, 'w', ZIP_DEFLATED) as bundle:
+        for name in VOICE_TOOLS:
+            bundle.write(ROOT / 'voice' / name, 'Jarvis-Voice-Tools/' + name)
+        bundle.write(ROOT / 'licenses/Apache-2.0.txt', 'Jarvis-Voice-Tools/Apache-2.0.txt')
+    with ZipFile(tools) as bundle:
+        if bundle.testzip():
+            raise ValueError('Voice archive is corrupt')
+    preview(folder / 'Jarvis-voice.wav')
+
+
 def main():
     if git('status', '--porcelain'):
         raise SystemExit('Commit or set aside local changes before preparing a release.')
@@ -89,21 +101,13 @@ def main():
             files = {p.split('/', 1)[1] for p in src.namelist() if not p.endswith('/')}
             if src.testzip() or files != names:
                 raise ValueError('Source archive mismatch')
-        tools = folder / 'Jarvis-Voice-Tools.zip'
-        with ZipFile(tools, 'w', ZIP_DEFLATED) as bundle:
-            for name in VOICE_TOOLS:
-                bundle.write(ROOT / 'voice' / name, 'Jarvis-Voice-Tools/' + name)
-            bundle.write(ROOT / 'licenses/Apache-2.0.txt', 'Jarvis-Voice-Tools/Apache-2.0.txt')
-        with ZipFile(tools) as bundle:
-            if bundle.testzip():
-                raise ValueError('Voice archive is corrupt')
+        voice_assets(folder)
         with ZipFile(folder / 'Browser.zip','w',ZIP_DEFLATED) as ext:
             for family in ('Chromium','Firefox'):
                 for asset in ('manifest.json','player.js','background.js'):
                     name = family.lower()+'.json' if asset=='manifest.json' else asset
                     ext.write(ROOT / 'browser' / name, f'Browser/{family}/{asset}')
             ext.write(ROOT / 'docs/INSTALL.md','Browser/INSTALL.md')
-        preview(folder / 'Jarvis-voice.wav')
         if git('status', '--porcelain') or git('rev-parse', 'HEAD') != commit:
             raise ValueError('Repository changed while building')
         sums = ''.join(f'{digest(p)}  {p.name}\n' for p in sorted(folder.iterdir()))
